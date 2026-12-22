@@ -3,6 +3,91 @@
 Versões no formato **grande.melhoria.correção** (ex.: 1.2.3): correção de erro sobe o último número,
 funcionalidade nova sobe o do meio, mudança grande sobe o primeiro.
 
+## 0.14.0 — tela Produtos: cada compra com total, parcelas, pagamento e local
+- **Tela nova "Produtos"** (Dia a dia): uma linha por compra, com todas as parcelas juntas: produto, loja, tipo de local (**Online**, **Loja física** ou **Particular**), data da compra, forma de pagamento, **valor total** (parcela × nº de parcelas, mesmo as que o banco ainda não mandou), quantas parcelas já foram pagas e **quanto falta**. No topo: **Comprei** no ano (valor cheio das compras feitas no ano), **Paguei** no ano (parcelas que caíram no ano) e **Ainda falta pagar**. A seta de cada compra abre as parcelas.
+- **Forma de pagamento** agora diz o meio e o banco: "Crédito Inter · final 1234", "Pix · Inter", "Débito · Wise". O nome do cartão ("GOLD") saiu. Em Produtos → **Apelidos dos cartões** dá para dar um nome a cada final (o Inter cria um cartão virtual por loja).
+- **Uma compra, um produto:** o vínculo agora é pela compra (cartão + dia da compra + nº de parcelas), não por "loja + valor". Vincular de novo **troca** o produto em vez de criar um segundo vínculo, e outra compra com parcela de mesmo valor não é mais pega por engano. Os vínculos antigos foram convertidos sozinhos (o HD vinculado duas vezes virou um só).
+- **Compra cancelada:** marque "Compra cancelada (o valor foi estornado)" e as parcelas saem dos gastos (nova categoria **Compra cancelada**, fora dos gastos), mas a compra continua listada em Produtos.
+- **Categoria única:** "Compras online" passou a se chamar **Compra de produtos**; online ou loja física é o campo "Tipo de local" da compra. Lançamentos, regras e vínculos antigos foram renomeados sozinhos.
+- **Mercado Livre não cai mais em "Mercado":** a regra de lojas online vem antes da de supermercado e reconhece "MERCADO MERCADOLIVRE" e "MERCADOPAGO EBAZARCO". Pix pelo Mercado Pago (pode ser qualquer loja) não vira mais supermercado.
+- A regra "sempre que aparecer este nome" de uma compra no cartão sugere só a loja ("mercadolivre mercadol"), sem a cidade, que muda de uma compra para outra.
+- Vincular, trocar e desvincular produto pedem confirmação e entram no **Histórico de correções**, com Desfazer. No detalhe de um lançamento há o botão **Dizer qual produto foi esta compra**.
+
+## 0.13.3 — o painel não mostra mais erro vermelho durante a atualização
+- **Causa do erro corrigida:** enquanto a sincronização rodava, os lançamentos novos ficavam sem categoria por alguns instantes e a tela de Gastos quebrava com `TypeError: '<' not supported between instances of 'float' and 'str'`. Agora esses lançamentos entram como "Outros" até as regras rodarem, e a tela abre normalmente com os dados da última atualização.
+- **Proteção geral:** se qualquer tela falhar, o painel tenta de novo sozinho uma vez e, se continuar falhando, mostra um aviso simples ("Esta tela não conseguiu carregar agora… seus dados estão guardados") com o botão **Tentar de novo**, em vez do erro técnico. O que já carregou continua na tela; o detalhe técnico fica numa seção fechada e no `erros.log`.
+- As telas passaram para `financas/ui/painel.py`; `financas/ui/app.py` virou a porta de entrada com a proteção (o comando de abrir o painel não muda).
+
+## 0.13.2 — novo modelo da fatura da Cesama
+- **Contas de consumo:** o app lê o novo modelo da fatura da Cesama ("Documento auxiliar de nota fiscal de água e saneamento eletrônica", a partir da referência 10/2026). Antes, recusava com "não encontrei o mês de referência e o valor na fatura". O modelo antigo continua funcionando.
+- O modelo novo não informa as datas das leituras nem a tarifa fixa; esses campos ficam vazios.
+
+## 0.13.1 — fundos casados pelo valor; cripto: investido e vale hoje por extenso
+- **Fundos:** aplicações sem o nome do fundo no extrato (TED "APLICAÇÃO FUNDOS") agora são ligadas sozinhas pelo valor e pela data quando só um fundo fecha a conta (saldo de hoje + resgates − aplicações já conhecidas ≈ essas aplicações), inclusive fundo já resgatado inteiro. Só pergunta quando mais de um fundo serve, sugerindo o mais provável, e não sugere mais um fundo que não fecha a conta.
+- **Fundos:** uma confirmação feita para um fundo que depois foi resgatado inteiro continua valendo (antes, o app voltava a perguntar).
+- Em "Compra a compra", cada compra mostra escrito **Investido R$ … (US$ …)** e **Vale hoje R$ … (US$ …)**, sem depender da coluna da direita (que some em janela estreita).
+
+## 0.13.0 — confirmar e desfazer correções; cripto compra a compra
+- **Confirmação antes de salvar** qualquer troca de categoria (no detalhe do lançamento e em Gastos → Corrigir): aparece o lançamento, a categoria de hoje, a que vai ficar e para quais lançamentos vale. Avisa quando a saída vai **sair dos gastos** (ou passar a contar). Só **Confirmar e salvar** grava; **Voltar e corrigir** não grava nada.
+- **Registrar empréstimo** também pede confirmação: mostra a saída, o valor e a pessoa antes de gravar.
+- **Histórico de correções** (Gastos → Corrigir e organizar): toda troca de categoria, regra "sempre que aparecer este nome" e empréstimo registrado a partir de uma saída fica listada, com **Desfazer**. Desfazer devolve exatamente o que era antes (e apaga o empréstimo, se for o caso), sem precisar voltar um backup. O histórico começa nesta versão.
+- **Voltar à categoria automática** no detalhe do lançamento: apaga a sua correção daquele lançamento (também com confirmação e Desfazer).
+- **Cripto compra a compra**: no cartão de cada moeda (Investimentos), "Compra a compra" lista cada compra que você ainda tem e quanto **só ela** ganhou ou perdeu, em real e em dólar (ex.: só a compra de BTC do mês passado). As vendas saem das compras mais antigas primeiro. O custo em real usa o dólar que você pagou ao converter reais na Binance.
+- **Um gasto não pode mais virar Investimento**: a opção some da lista para saídas que contam como gasto, e o app recusa também por regra. Aportes que as regras já reconhecem (CDB, XP, Gowd…) e entradas continuam podendo ser Investimento.
+
+## 0.12.1 — Gastos e Entradas por mês de calendário
+- Em **Gastos**, **Entradas** e na **Visão geral**, os períodos agora são meses de calendário: **Mês atual** (no lugar de 1m) vai do dia 1 até hoje, **3m** é o mês atual e os 2 anteriores inteiros (em dezembro: outubro, novembro e dezembro), e assim por diante em 6m e 1 ano. Antes, 1m pegava do mesmo dia do mês passado até hoje e misturava dois meses.
+- Volta o botão **Mês passado**: o mês anterior inteiro, fechado (dia 1 ao último dia).
+- A comparação com a média usa os mesmos dias: Mês atual no dia 6 compara com os dias 1 a 6 dos 3 meses anteriores; Mês passado compara com os 3 meses fechados antes dele.
+- **Investimentos** continua contando para trás a partir de hoje (rendimento de 1 mês = últimos 30 dias).
+
+## 0.12.0 — os mesmos períodos em Gastos, Entradas e Investimentos
+- **Gastos**, **Entradas** e **Investimentos** agora usam os mesmos períodos: **1m · 3m · 6m · 1 ano · YTD · Desde o início · Personalizado**. 1m, 3m, 6m e 1 ano contam para trás a partir de hoje (1m = do mesmo dia do mês passado até hoje); YTD é desde 1º de janeiro; Personalizado abre o calendário (em Gastos e Entradas, um campo "De / até" com dias).
+- Novo período **3m** também em Investimentos.
+- Em Gastos e Entradas, 1m e 3m comparam o total com a média dos 3 períodos iguais logo antes (ex.: 1m contra os 3 meses anteriores). Os outros períodos mostram a média por mês.
+- A **Visão geral** usa a mesma lista (menos Personalizado), e "Ver os lançamentos em Gastos" continua abrindo Gastos no mesmo período, com o mesmo total.
+- Saem "Este mês", "Mês passado", "3 meses", "12 meses" e "Outro período".
+
+## 0.11.2 — sincronizar sem travar o app; empréstimo pelo lugar certo; restaurar backup
+- **Empréstimo concedido** ao corrigir uma saída (no detalhe do lançamento ou em Gastos → Corrigir): nada é gravado na hora. O app abre **Empréstimos e vendas → Novo empréstimo** com essa saída já escolhida (e o seu comentário como observação) para você completar pessoa, juros e devolução; só **Registrar empréstimo** grava. Antes, a saída só mudava de categoria e sumia dos gastos sem virar empréstimo. Empréstimo também não vira mais regra "sempre que aparecer este nome".
+- **Restaurar um backup:** ao escolher um backup em **Ver dados de**, aparece o botão **Restaurar este backup** na barra lateral. Pede confirmação, guarda antes os dados atuais num backup "antes de restaurar" (dá para voltar) e traz de volta também os PDFs de contas que não existem mais.
+- Corrigido: dois backups criados no mesmo segundo faziam o segundo apagar o primeiro.
+- Corrigido: trocar de tela durante **Sincronizar tudo** deixava o app esbranquiçado e terminava em "database is locked". Agora a sincronização roda em segundo plano: dá para usar as outras telas enquanto ela trabalha, e todas mostram um aviso com o que está acontecendo (ex.: "Binance: buscando saldos e histórico…"). Ao terminar, os dados são recarregados e aparece um aviso de conclusão.
+- Pluggy instável (erros 500/502/503/504, demora ou queda de conexão): o app espera e **tenta de novo até 3 vezes** (5 s e 15 s), avisando na tela: "A Pluggy está instável (erro 502). Tentando de novo em 5 s — tentativa 2 de 3." Se não resolver, explica que o problema é do lado da Pluggy.
+- Em **Sincronizar**, o resultado da última sincronização mostra o passo a passo do que aconteceu.
+- Corrigido: o horário do **Histórico** de sincronizações (e o "criada em" das suas regras) aparecia 3 horas adiantado, em UTC; agora aparece no horário do computador. O aviso "Última sincronização que deu certo" também deixa de mostrar o dia seguinte para sincronizações feitas depois das 21h.
+- O banco passa a usar o modo WAL (as telas leem enquanto a sincronização grava) e espera até 30 s, em vez de 5, quando duas gravações coincidem.
+
+## 0.11.1 — gasto pendente não duplica mais
+- Corrigido: compra no cartão (ou Pix) aparecia **duas vezes** quando a fatura fechava. O banco manda primeiro a versão **pendente** e depois a **confirmada** com outro código; agora, ao sincronizar, o pendente que o banco deixou de enviar é apagado, e o que você editou nele (categoria, tag, produto, comentário) passa para a versão confirmada.
+
+## 0.11.0 — renda fixa título a título
+- Em **Investimentos**, novo bloco **Como cada investimento está indo**: para cada título, quanto foi aplicado, quanto rendeu até hoje (líquido e ao ano), o CDI do mesmo período, quanto sai **se resgatar hoje** (já sem IR e IOF), quanto sai **numa data que você escolhe** e **no vencimento**, também em dinheiro de hoje.
+- **Organizar os investimentos:** ordenar por maior valor, maior/menor rendimento (% ao ano ou R$), vencimento mais próximo/distante ou aplicação mais recente; filtrar por tipo (CDB e CRI, Tesouro, Fundos, Cripto), indexador (Prefixado, CDI, IPCA), liquidez (resgate livre ou só no vencimento) e instituição (Inter, XP, Binance). "Cripto" mostra ou esconde o bloco da Binance.
+- Prefixados calculados por dias úteis/252 (confere centavo a centavo com a XP); CDI e IPCA futuros pelo **Boletim Focus** do Banco Central, consultado só para leitura e guardado em `mercado.json` (sem internet, usa a última cópia).
+- Tesouro: mostra o preço de mercado de hoje ao lado do valor pela taxa contratada. Renda+: projeta até o início das parcelas. CDB com carência: avisa que não há resgate antes do vencimento.
+- **Fundos:** a corretora não manda o valor aplicado, então o painel lê as aplicações e os resgates (com o IR) no **extrato da conta da XP** e mostra, como a corretora, o **saldo** e o **valor aplicado do que continua no fundo** (com resgate, calculado a partir do IR que ela informa), o **já resgatado** (com quanto era ganho) e o total desde o início: quanto rendeu (líquido, bruto e ao ano) e quanto o mesmo dinheiro teria rendido no CDI. Quando o extrato corta o nome do fundo, o painel pergunta uma vez de qual fundo são as aplicações para aquele banco e lembra (dá para desfazer). Também mostra o rendimento de 12 meses do fundo, quando informado.
+- A sincronização da Pluggy passa a guardar o registro completo de cada título (taxa, aplicado, impostos), sem número de conta nem titular. Sincronize uma vez para o bloco aparecer.
+- Corrigido: em conexões MeuPluggy, o nome do cartão (ex.: "GOLD") podia virar o nome da instituição e duplicar investimentos no total.
+- **Binance, novo bloco "Binance: como está indo"** (só leitura, com a mesma chave):
+  - **depositado e sacado em reais** (Pix/TED), ganho total, rendimento ao ano e quanto o mesmo dinheiro teria rendido no CDI;
+  - **por moeda, em real e em dólar:** preço médio e preço de hoje nas duas moedas, resultado em R$ e em US$ (com etiqueta "ganhando em real, perdendo em dólar" quando divergem), o dólar de hoje × o dólar médio das suas compras, o já realizado nas vendas e a variação do preço em 1, 7 e 30 dias; no topo da Binance, o resultado de cada moeda aparece separado (em real e em dólar), sem somar moedas diferentes; o total também aparece em dólar;
+  - **dólar médio de compra × dólar de hoje**, por moeda e no total;
+  - **momento de compra** (regra do dono, pela cotação em dólar comparada ao preço médio em dólar): abaixo do médio, "Momento de compra por preço atual estar menor que o preço médio"; 10% ou mais abaixo, "Momento ideal de compra por preço atual estar X% menor que o preço médio";
+  - **as moedas ficam na mesma lista dos títulos e fundos** ("Organizar os investimentos"): ordenam e filtram junto; ganham a ordem "Cripto mais abaixo do preço médio" e o filtro "Cripto: situação";
+  - **imposto de renda:** vendas por mês (com aviso acima de R$ 35 mil; trocar cripto por cripto conta como venda) e bens e direitos em 31/12 pelo custo de aquisição, para conferir com o contador;
+  - **histórico:** os últimos 30 dias da Binance entram no gráfico de patrimônio, dia a dia.
+  - **Preço médio do que você tem hoje:** quando a moeda é vendida (quase) toda, as compras seguintes recomeçam a conta, e o cartão mostra "compras desde". Se uma venda aparece sem compra antes, o painel escolhe, moeda a moeda, a explicação que bate com o saldo real de hoje.
+  - O histórico junta operações do spot (inclusive pares contra BTC/ETH/BNB), o "Converter", compras com reais e cripto que entrou de fora (custo pelo preço do dia da entrada). Quando falta algo (a Binance não mostra transferências internas antigas), o cartão da moeda avisa.
+  - A **primeira** sincronização busca tudo desde 2020 e leva alguns minutos (a Binance limita essas consultas); as próximas só buscam o que é novo.
+- **Período analisado** no topo de "Como cada investimento está indo": 1m, 6m, 1 ano, YTD (desde 1º de janeiro), desde o início ou **Personalizado**, que abre um **calendário** com os dias de **compra em verde** e de **venda em vermelho** (passe o mouse para ver o que foi; um clique marca o início, outro o fim; um dia só também vale). Mostra o resultado de todos os investimentos no período, o CDI do mesmo período, o que entrou e saiu, e em cada cartão quanto rendeu ali (cripto em real e em dólar). "Maior/menor rendimento (R$)" passa a ordenar pelo período, e há "rendimento no período (%)".
+  - Conta: valor no fim − valor no começo − o que aplicou + o que resgatou ou vendeu. Títulos seguem o próprio índice entre a compra e hoje, fundos a taxa média deles (estimado); cripto usa o fechamento de cada dia.
+  - A sincronização da Binance passa a guardar o preço diário das moedas que você tem desde a primeira compra de cada uma (antes eram só 70 dias).
+- Nada disso é recomendação: são as contas de cada título com os índices previstos.
+- **Empréstimos, novo cadastro:** botão **Novo empréstimo** em destaque (verde) no topo da tela. O cadastro começa pela **saída do dinheiro**, agora obrigatória: um Pix/TED da conta ou uma **compra no cartão** feita para a pessoa. O valor e a data vêm da saída (não precisa mais digitar). Compra parcelada aparece como uma linha só, com o total, e todas as parcelas (inclusive as que ainda vão chegar na fatura) saem dos gastos como "Empréstimo concedido". Encargos do cartão (IOF, rotativo, seguro) não aparecem na lista. "Nova pessoa" abre ali mesmo, sem sair do cadastro.
+- **Comentário nos lançamentos:** em Gastos e Entradas, o detalhe de cada lançamento tem um campo **Comentário** para escrever uma observação sua (ex.: "presente da Ana", "dividido com o João"). O comentário aparece na linha do extrato, entra na busca e na tabela, e a sincronização com o banco não apaga.
+- **Entradas com os mesmos filtros de Gastos:** período por botões (Este mês, Mês passado, 3 meses, 12 meses, Outro período), número em destaque comparado com a média dos 3 meses anteriores (verde quando entrou mais), barras mês a mês com o período destacado e "De onde veio" com seta que filtra os lançamentos por tipo.
+
 ## 0.10.0 — app para Mac e Windows
 - O painel agora tem **app de verdade**: `.dmg` para Mac (Apple Silicon) e instalador `.exe` para Windows, na página de Releases. Não precisa de Python, Docker nem navegador: abre numa janela própria e fecha junto com ela.
 - O README tem **links de download direto** ("Baixar para Windows" / "Baixar para Mac") que baixam sempre a versão mais nova com um clique.

@@ -215,6 +215,44 @@ def inject_css() -> None:
     .pf-step span {{display:inline-flex; align-items:center; justify-content:center; width:22px; height:22px;
                     border-radius:99px; background:{p['hover']}; color:{p['sec']}; font-size:.75rem; font-weight:700;}}
     .pf-sep {{border:0; border-top:1px solid {p['line']}; margin:0;}}
+    /* ficha de números (rótulo pequeno em cima, valor embaixo), quebra em colunas conforme a largura */
+    .pf-facts {{display:grid; grid-template-columns:repeat(auto-fill, minmax(128px, 1fr)); gap:10px 14px;
+                margin:.35rem 0 .25rem 0;}}
+    .pf-facts div {{min-width:0;}}
+    .pf-facts small {{display:block; color:{p['muted']}; font-size:.74rem; line-height:1.3;}}
+    .pf-facts b {{display:block; font-variant-numeric:tabular-nums; font-weight:650; font-size:.95rem;
+                  color:{p['text']}; white-space:nowrap;}}
+    .pf-facts b.in {{color:{p['good_text']};}} .pf-facts b.out {{color:{p['crit_text']};}}
+    .pf-facts span {{display:block; color:{p['muted']}; font-size:.74rem; line-height:1.3;}}
+    /* botão de destaque: novo empréstimo (fácil de achar no topo) */
+    .st-key-emp_new_loan button {{background:{p['good']}; border-color:{p['good']}; color:#fff;}}
+    .st-key-emp_new_loan button:hover {{filter:brightness(1.08); color:#fff; border-color:{p['good']};}}
+    .st-key-emp_new_loan button p {{color:#fff; font-weight:650;}}
+    /* calendário do período: verde = compra, vermelho = venda; 7 colunas mesmo no celular */
+    .st-key-cal_grid [data-testid="stHorizontalBlock"], .st-key-cal_nav [data-testid="stHorizontalBlock"]
+      {{flex-wrap:nowrap; gap:4px;}}
+    .st-key-cal_nav [data-testid="stColumn"] {{min-width:0 !important;}}
+    .st-key-cal_nav [data-testid="stColumn"]:not(:nth-child(2)) {{flex:0 0 44px !important; width:44px !important;}}
+    .st-key-cal_grid [data-testid="stColumn"] {{min-width:0 !important; flex:1 1 0 !important; width:auto !important;}}
+    .st-key-cal_grid {{gap:4px;}}
+    .st-key-cal_grid button {{min-height:38px; padding:0; font-variant-numeric:tabular-nums;}}
+    .pf-cal-wd {{text-align:center; color:{p['muted']}; font-size:.75rem; font-weight:600;}}
+    [class*="st-key-cal_b_"] button {{background:{p['good_soft']}; border-color:{p['good']}; color:{p['good_text']};}}
+    [class*="st-key-cal_s_"] button {{background:{p['crit_soft']}; border-color:{p['crit']}; color:{p['crit_text']};}}
+    [class*="st-key-cal_x_"] button {{background:linear-gradient(135deg, {p['good_soft']} 50%, {p['crit_soft']} 50%);
+                                      border-color:{p['muted']};}}
+    [class*="st-key-cal_"][class*="_1_"] button {{box-shadow:inset 0 0 0 2px {p['primary']};}}
+    [class*="st-key-cal_n_1_"] button {{background:{p['soft']};}}
+    [class*="st-key-cal_"][class*="_2_"] button {{box-shadow:inset 0 0 0 3px {p['primary']}; font-weight:800;}}
+    [class*="st-key-cal_n_2_"] button {{background:{p['primary']}; color:#fff;}}
+    .pf-cal-legend {{display:flex; flex-wrap:wrap; gap:6px 16px; font-size:.8rem; color:{p['muted']};}}
+    .pf-cal-legend i {{display:inline-block; width:12px; height:12px; border-radius:3px; margin-right:5px;
+                       vertical-align:-1px;}}
+    .pf-cal-legend i.b {{background:{p['good_soft']}; border:1px solid {p['good']};}}
+    .pf-cal-legend i.s {{background:{p['crit_soft']}; border:1px solid {p['crit']};}}
+    .pf-cal-legend i.x {{background:linear-gradient(135deg, {p['good_soft']} 50%, {p['crit_soft']} 50%);
+                         border:1px solid {p['muted']};}}
+    .pf-cal-legend i.r {{border:2px solid {p['primary']};}}
     /* barras ordenadas (composição / comparação) */
     .pf-bars {{display:grid; grid-template-columns:auto fit-content(13em) minmax(40px, 1fr) auto; gap:7px 10px;
                align-items:center; font-size:.875rem;}}
@@ -234,6 +272,7 @@ def inject_css() -> None:
                          margin-left:6px; font-size:.78rem;}}
     .pf-brow .trk {{height:4px; border-radius:2px; background:{p['hover']}; overflow:hidden; margin-top:5px;}}
     .pf-brow .trk i {{display:block; height:100%; border-radius:2px; background:{p['out']};}}
+    .st-key-en_rank .pf-brow .trk i {{background:{p['in']};}}
     .st-key-gs_rank [data-testid="stHtml"], .st-key-gs_rank [data-testid="stColumn"]:first-child > div {{width:100%;}}
     .pf-brow.on .lab {{font-weight:700;}}
     .pf-brow.on .pf-mark {{background:{p['soft']}; color:{p['primary']}; box-shadow:inset 0 0 0 1.5px {p['primary']};}}
@@ -277,7 +316,7 @@ _E = _html.escape
 # Ícone por categoria (Material Symbols, já embutido no Streamlit: nada é baixado de fora).
 CATEGORY_ICONS = {
     "moradia": "home", "mercado": "shopping_cart", "compras online": "local_mall", "saúde": "medical_services",
-    "viagem": "flight", "compra de produtos": "devices", "carro - combustível": "local_gas_station",
+    "viagem": "flight", "compra de produtos": "shopping_bag", "compra cancelada": "remove_shopping_cart", "carro - combustível": "local_gas_station",
     "carro": "directions_car", "alimentação fora": "restaurant", "lazer": "theater_comedy", "energia": "bolt",
     "água": "water_drop", "telefone/internet": "wifi", "transporte": "commute", "assinaturas": "autorenew",
     "presentes e doações": "redeem", "educação": "school", "investimento": "trending_up", "salário": "work",
@@ -369,6 +408,18 @@ def row_html(mark_html: str, title: str, sub: str = "", value: str = "", value_s
     return (f'<div class="pf-row">{mark_html}<div class="t"><b>{_E(title)}</b>'
             + (f"<span>{_E(sub)}</span>" if sub else "") + (badge_html if badge_below else "")
             + f"</div>{'' if badge_below else badge_html}{v}</div>")
+
+
+def facts_html(items: list[tuple]) -> str:
+    """Ficha de números: (rótulo, valor[, detalhe[, classe 'in'|'out']])."""
+    cells = []
+    for it in items:
+        label, value = it[0], it[1]
+        sub = it[2] if len(it) > 2 else ""
+        cls = f' class="{it[3]}"' if len(it) > 3 and it[3] else ""
+        cells.append(f"<div><small>{_E(label)}</small><b{cls}>{_E(value)}</b>"
+                     + (f"<span>{_E(sub)}</span>" if sub else "") + "</div>")
+    return f'<div class="pf-facts">{"".join(cells)}</div>'
 
 
 def rows(items: list[str]) -> None:

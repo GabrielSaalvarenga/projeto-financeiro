@@ -9,6 +9,7 @@ Ordem de prioridade (a primeira que decidir vence):
 """
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from functools import lru_cache
@@ -104,6 +105,11 @@ def set_tag(conn, tx_id: str, tag: str | None) -> None:
     conn.execute("UPDATE transactions SET tag=? WHERE id=?", ((tag or "").strip() or None, tx_id))
 
 
+def set_comment(conn, tx_id: str, comment: str | None) -> None:
+    """Comentário livre do dono num lançamento (vazio remove). Fica só no banco local."""
+    conn.execute("UPDATE transactions SET comment=? WHERE id=?", ((comment or "").strip() or None, tx_id))
+
+
 def all_tags(conn) -> list[str]:
     return [r[0] for r in conn.execute("SELECT DISTINCT tag FROM transactions WHERE tag IS NOT NULL ORDER BY tag")]
 
@@ -146,32 +152,80 @@ def store_pattern(description: str | None) -> str:
     return " ".join(normalize(description).split()[:2])
 
 
-def apply_product_links(conn) -> int:
-    """Marca cada lançamento com o produto vinculado (loja + valor, ou um lançamento) e põe na categoria do vínculo.
+PRODUCT_CATEGORY = "Compra de produtos"
+CANCELLED_CATEGORY = "Compra cancelada"  # compra desfeita e estornada: fica na tela Produtos, fora dos gastos
 
-    Roda do zero a cada chamada, então apagar um vínculo desfaz a marca. Correção manual de categoria vence.
-    """
-    links = conn.execute("SELECT product, pattern, amount, tx_id, category FROM product_links ORDER BY id").fetchall()
-    conn.execute("UPDATE transactions SET product=NULL WHERE product IS NOT NULL")
+
+def purchase_key(tx_id: str, account_id: str | None, description: str | None, amount: float,
+                 total_installments, raw: str | None) -> str:
+    """Identifica a compra a que um lançamento pertence: todas as parcelas de uma compra têm a mesma chave.
+
+    Cartão com dados da origem: conta + final do cartão + dia da compra + nº de parcelas + loja (as parcelas de
+    uma compra repetem esses dados; o valor fica de fora porque a 1ª parcela às vezes difere em centavos).
+    Parcelada sem esses dados: conta + loja + nº de parcelas + valor da parcela. À vista: o próprio lançamento."""
+    store = store_pattern(description if isinstance(description, str) else None)
+    try:
+        total_installments = int(total_installments) if total_installments is not None else 0
+    except (TypeError, ValueError):  # NaN vindo do pandas = sem parcelas
+        total_installments = 0
+    if raw is not None and not isinstance(raw, str):
+        raw = None
+    if total_installments > 1:
+        meta = {}
+        if raw:
+            try:
+                meta = (json.loads(raw) or {}).get("creditCardMetadata") or {}
+            except (ValueError, AttributeError):
+                meta = {}
+        day = str(meta.get("purchaseDate") or "")[:10]
+        if day:
+            return f"card|{account_id}|{meta.get('cardNumber') or ''}|{day}|{int(total_installments)}|{store}"
+        return f"inst|{account_id}|{store}|{int(total_installments)}|{abs(amount):.2f}"
+    return f"tx|{tx_id}"
+
+
+def apply_product_links(conn) -> int:
+    """Marca cada lançamento com o produto vinculado e põe na categoria do vínculo.
+
+    Vínculo de compra (purchase_key) pega todas as parcelas daquela compra, inclusive as que ainda vão chegar;
+    vínculos antigos por "loja + valor" (usados pelos empréstimos) e por lançamento continuam valendo.
+    Roda do zero a cada chamada, então apagar um vínculo desfaz a marca. Correção manual de categoria vence,
+    menos para compra cancelada (o estorno já voltou: ela nunca conta como gasto)."""
+    links = conn.execute("SELECT id, product, pattern, amount, tx_id, category, purchase_key, cancelled "
+                         "FROM product_links ORDER BY (purchase_key IS NULL), id").fetchall()
+    conn.execute("UPDATE transactions SET product=NULL, product_link_id=NULL, purchase_key=NULL "
+                 "WHERE product IS NOT NULL OR product_link_id IS NOT NULL OR purchase_key IS NOT NULL")
+    by_key = {ln["purchase_key"]: ln for ln in links if ln["purchase_key"]}
+    others = [ln for ln in links if not ln["purchase_key"]]
     n = 0
-    for t in conn.execute("SELECT id, description, counterparty, amount, manual_category FROM transactions WHERE amount < 0").fetchall():
-        norm = f" {normalize(f'{t['description'] or ''} {t['counterparty'] or ''}')} "
-        for ln in links:  # o vínculo mais antigo vence
-            if ln["tx_id"]:
-                hit = ln["tx_id"] == t["id"]
+    for t in conn.execute("SELECT id, account_id, description, counterparty, amount, manual_category, "
+                          "total_installments, raw FROM transactions WHERE amount < 0").fetchall():
+        key = purchase_key(t["id"], t["account_id"], t["description"], t["amount"], t["total_installments"], t["raw"])
+        hit = by_key.get(key)
+        if hit is None:
+            norm = f" {normalize(f'{t['description'] or ''} {t['counterparty'] or ''}')} "
+            for ln in others:  # o vínculo mais antigo vence
+                if ln["tx_id"]:
+                    ok = ln["tx_id"] == t["id"]
+                else:
+                    ok = bool(ln["pattern"]) and f" {ln['pattern']} " in norm and (
+                        ln["amount"] is None or abs(abs(t["amount"]) - ln["amount"]) < 0.01)
+                if ok:
+                    hit = ln
+                    break
+        if hit is not None:
+            if hit["cancelled"]:
+                cat = CANCELLED_CATEGORY
             else:
-                hit = bool(ln["pattern"]) and f" {ln['pattern']} " in norm and (
-                    ln["amount"] is None or abs(abs(t["amount"]) - ln["amount"]) < 0.01)
-            if hit:
-                cat = t["manual_category"] or ln["category"] or "Compras online"
-                conn.execute("UPDATE transactions SET product=?, category=? WHERE id=?", (ln["product"], cat, t["id"]))
-                n += 1
-                break
+                cat = t["manual_category"] or hit["category"] or PRODUCT_CATEGORY
+            conn.execute("UPDATE transactions SET product=?, category=?, product_link_id=?, purchase_key=? "
+                         "WHERE id=?", (hit["product"], cat, hit["id"], key, t["id"]))
+            n += 1
     return n
 
 
 def add_product_link(conn, product: str, *, pattern: str | None = None, amount: float | None = None,
-                     tx_id: str | None = None, category: str = "Compras online") -> int:
+                     tx_id: str | None = None, category: str = PRODUCT_CATEGORY) -> int:
     """Vincula produto a uma loja+valor (toda parcela igual) ou a um lançamento. Retorna nº de lançamentos marcados."""
     product = (product or "").strip()
     if not product:

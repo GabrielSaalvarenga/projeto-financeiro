@@ -110,3 +110,11 @@ def test_connection_test_uses_second_slot_keys(two_accounts, monkeypatch):
         {"connector": {"name": "Inter"}, "status": "UPDATED"}))
     msg = connections.SOURCES[1].test({"PLUGGY_2_CLIENT_ID": "idB", "PLUGGY_2_CLIENT_SECRET": "sB", "PLUGGY_2_ITEM_IDS": "i2"})
     assert seen["client"] == "idB" and "Inter: UPDATED" in msg
+
+
+def test_meupluggy_institution_comes_from_bank_account_not_card():
+    # a Pluggy devolveu o cartão primeiro: antes, "GOLD" virava a instituição e duplicava os investimentos
+    accounts = [{"type": "CREDIT", "name": "GOLD"}, {"type": "BANK", "name": "BANCO INTER"}]
+    assert pluggy.bridge_institution(accounts, "MeuPluggy") == "Inter"
+    assert pluggy.bridge_institution([{"type": "BANK", "name": "XP"}], "MeuPluggy") == "XP"
+    assert pluggy.bridge_institution([{"type": "CREDIT", "name": "GOLD"}], "MeuPluggy") == "MeuPluggy"

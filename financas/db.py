@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import DB_PATH
@@ -39,7 +40,8 @@ CREATE TABLE IF NOT EXISTS transactions (
     raw                TEXT,                 -- JSON original, para reprocessar
     manual_category    TEXT,                 -- correção do usuário só para este lançamento (vence tudo)
     tag                TEXT,                 -- subdivisão livre (ex.: viagem 'Capitólio 2025')
-    product            TEXT                  -- produto comprado, vindo de product_links (ex.: 'Projetor XGIMI')
+    product            TEXT,                 -- produto comprado, vindo de product_links (ex.: 'Projetor XGIMI')
+    comment            TEXT                  -- comentário escrito pelo dono (observação livre; o sync não mexe)
 );
 CREATE INDEX IF NOT EXISTS ix_tx_date ON transactions(date);
 
@@ -88,6 +90,7 @@ CREATE TABLE IF NOT EXISTS holdings (
     quantity    REAL,
     price_usd   REAL,
     value_brl   REAL NOT NULL,
+    raw         TEXT,                        -- registro da corretora (Pluggy): taxa, aplicado, impostos…
     UNIQUE(snapshot, source, asset)
 );
 
@@ -205,8 +208,18 @@ CREATE TABLE IF NOT EXISTS product_links (
     pattern    TEXT,                         -- loja (nome normalizado); com amount, vale para toda parcela igual
     amount     REAL,                         -- valor da compra/parcela (positivo)
     tx_id      TEXT,                         -- ou um lançamento específico
-    category   TEXT DEFAULT 'Compras online',
-    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    category   TEXT DEFAULT 'Compra de produtos',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    purchase_key TEXT,                       -- uma compra inteira (todas as parcelas); ver categorize.purchase_key
+    store      TEXT,                         -- loja/local, como o dono quer ler ("Mercado Livre", "FNAC Lisboa")
+    channel    TEXT,                         -- Online | Loja física | Particular
+    cancelled  INTEGER DEFAULT 0             -- 1 = compra cancelada e estornada: fora dos gastos
+);
+
+CREATE TABLE IF NOT EXISTS category_changes (   -- histórico das correções de categoria (ver correcoes.py)
+    id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT DEFAULT CURRENT_TIMESTAMP, kind TEXT NOT NULL, tx_id TEXT,
+    label TEXT, pattern TEXT, old_category TEXT, old_manual TEXT, old_rule TEXT, new_category TEXT, extra TEXT,
+    undone_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS user_rules (
@@ -228,24 +241,65 @@ CREATE TABLE IF NOT EXISTS sync_log (
     ok        INTEGER,
     message   TEXT
 );
+
+-- Binance (só leitura): histórico para preço médio, lucro, aportes e imposto de renda
+CREATE TABLE IF NOT EXISTS crypto_trades (       -- compras e vendas no spot (GET /api/v3/myTrades)
+    id               TEXT PRIMARY KEY,           -- "<par>:<tradeId>"
+    symbol           TEXT NOT NULL,              -- BTCUSDT
+    base             TEXT NOT NULL,              -- BTC
+    quote            TEXT NOT NULL,              -- USDT
+    trade_id         INTEGER NOT NULL,
+    time             TEXT NOT NULL,              -- AAAA-MM-DD HH:MM:SS (UTC)
+    is_buyer         INTEGER NOT NULL,           -- 1 = comprou a moeda base
+    qty              REAL NOT NULL,
+    price            REAL NOT NULL,
+    quote_qty        REAL NOT NULL,
+    commission       REAL,
+    commission_asset TEXT
+);
+CREATE TABLE IF NOT EXISTS crypto_fiat (          -- depósitos e saques em reais (GET /sapi/v1/fiat/orders)
+    order_no  TEXT PRIMARY KEY,
+    kind      TEXT NOT NULL,                      -- deposito | saque
+    time      TEXT NOT NULL,
+    amount    REAL NOT NULL,                      -- valor do pedido
+    fee       REAL,
+    currency  TEXT,
+    method    TEXT,
+    status    TEXT
+);
+CREATE TABLE IF NOT EXISTS crypto_prices (        -- fechamento diário (público: /api/v3/klines)
+    symbol TEXT NOT NULL,
+    day    TEXT NOT NULL,                         -- AAAA-MM-DD (UTC)
+    close  REAL NOT NULL,
+    PRIMARY KEY (symbol, day)
+);
 """
 
 
-def connect(path: Path | str = DB_PATH) -> sqlite3.Connection:
-    conn = sqlite3.connect(path)
+BUSY_TIMEOUT_S = 30  # quanto uma gravação espera outra terminar antes de dar "database is locked"
+
+
+def connect(path: Path | str = DB_PATH, autocommit: bool = False) -> sqlite3.Connection:
+    """`autocommit`: cada comando grava na hora e solta o banco (a sincronização usa, para não segurar
+    o banco enquanto espera a internet)."""
+    conn = sqlite3.connect(path, timeout=BUSY_TIMEOUT_S, isolation_level=None if autocommit else "")
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    # WAL: as telas leem enquanto a sincronização grava (fica gravado no arquivo; vale para as próximas aberturas)
+    if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
+        conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")  # seguro com WAL, e não força o disco a cada lançamento
     return conn
 
 
 @contextmanager
-def session(path: Path | str = DB_PATH, readonly: bool = False):
+def session(path: Path | str = DB_PATH, readonly: bool = False, autocommit: bool = False):
     """Conexão com o banco. `readonly` (visualizar um backup): sem criar tabelas e sem gravar nada."""
     if readonly:
         conn = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
         conn.row_factory = sqlite3.Row
     else:
-        conn = connect(path)
+        conn = connect(path, autocommit)
     try:
         if not readonly:
             conn.executescript(SCHEMA)
@@ -273,6 +327,15 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE transactions ADD COLUMN tag TEXT")
     if "product" not in cols:
         conn.execute("ALTER TABLE transactions ADD COLUMN product TEXT")
+    if "comment" not in cols:
+        conn.execute("ALTER TABLE transactions ADD COLUMN comment TEXT")
+    for col in ("product_link_id INTEGER", "purchase_key TEXT"):
+        if col.split()[0] not in cols:
+            conn.execute(f"ALTER TABLE transactions ADD COLUMN {col}")
+    pcols = {r["name"] for r in conn.execute("PRAGMA table_info(product_links)")}
+    for col in ("purchase_key TEXT", "store TEXT", "channel TEXT", "cancelled INTEGER DEFAULT 0"):
+        if col.split()[0] not in pcols:
+            conn.execute(f"ALTER TABLE product_links ADD COLUMN {col}")
     acols = {r["name"] for r in conn.execute("PRAGMA table_info(accounts)")}
     for col in ("credit_limit REAL", "available_limit REAL", "bill_due_date TEXT", "force_category TEXT", "owner TEXT"):
         if col.split()[0] not in acols:
@@ -284,11 +347,33 @@ def _migrate(conn: sqlite3.Connection) -> None:
         for col in new:
             if col.split()[0] not in have:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
-    conn.execute("INSERT OR IGNORE INTO people(name, match_name) SELECT person, MAX(match_name) FROM loans GROUP BY person")
+    # só grava se faltar alguém: um INSERT, mesmo sem inserir nada, pede o banco para gravação e esperava
+    # a sincronização terminar (abrir outra aba durante a sincronização dava "database is locked")
+    if conn.execute("SELECT 1 FROM loans WHERE person NOT IN (SELECT name FROM people) LIMIT 1").fetchone():
+        conn.execute("INSERT OR IGNORE INTO people(name, match_name) "
+                     "SELECT person, MAX(match_name) FROM loans GROUP BY person")
+    if "raw" not in {r["name"] for r in conn.execute("PRAGMA table_info(holdings)")}:
+        conn.execute("ALTER TABLE holdings ADD COLUMN raw TEXT")
     ucols = {r["name"] for r in conn.execute("PRAGMA table_info(utility_bills)")}
     for col in UTILITY_EXTRA:
         if col.split()[0] not in ucols:
             conn.execute(f"ALTER TABLE utility_bills ADD COLUMN {col}")
+    from . import produtos  # aqui para não criar import circular
+    produtos.migrate(conn)
+
+
+def local_time(value) -> datetime | None:
+    """Hora gravada pelo banco (CURRENT_TIMESTAMP é sempre UTC) no horário deste computador.
+    Sem isso, uma sincronização às 11:10 em Brasília aparecia como 14:10."""
+    if value is None or str(value).strip() == "":
+        return None
+    try:
+        t = datetime.fromisoformat(str(value).strip().replace(" ", "T"))
+    except ValueError:
+        return None
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=timezone.utc)
+    return t.astimezone().replace(tzinfo=None)
 
 
 def log_sync(conn: sqlite3.Connection, source: str, ok: bool, message: str) -> None:

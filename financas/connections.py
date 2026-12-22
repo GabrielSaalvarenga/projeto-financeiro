@@ -65,8 +65,8 @@ def _check_pluggy(v: dict, slot: int) -> str:
         name = (item.get("connector") or {}).get("name", item_id[:8])
         if name.lower() == "meupluggy":
             accts = s.get("https://api.pluggy.ai/accounts", params={"itemId": item_id}, timeout=30).json().get("results", [])
-            n = accts[0]["name"].upper().replace("BANCO ", "").strip() if accts else name
-            name = n if len(n) <= 3 else n.title()
+            from .connectors.pluggy import bridge_institution
+            name = bridge_institution(accts, name)
         out.append(f"{name}: {item.get('status', '?')}")
     return "Conectado — " + " · ".join(out)
 

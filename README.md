@@ -257,7 +257,8 @@ Tudo está na pasta `financas/`. Cada arquivo faz uma coisa:
 
 | Módulo | O que faz |
 |---|---|
-| `ui/app.py` | O painel (Streamlit): todas as abas e gráficos |
+| `ui/app.py` | Porta de entrada do painel: roda as telas com proteção contra erros |
+| `ui/painel.py` | O painel (Streamlit): todas as abas e gráficos |
 | `ui/guide.py` | A aba **Começar**: textos e passo a passo (não guarda nem pede chaves) |
 | `ui/theme.py` | O visual: cores claro/escuro, cartões, tabelas e textos |
 | `cli.py` | Comandos de terminal: `sync`, `contas`, `backup`, `recategorize`, `export`, `demo` |
