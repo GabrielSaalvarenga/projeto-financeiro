@@ -78,12 +78,12 @@ def test_product_links():
                                             ("2026-02-20", "AMAZONMKTPLC X SAO PAULO BRA", -50.0),
                                             ("2026-03-11", "MERCADO MERCADOLIVRE CAJAMAR BRA", -111.99)]):
             conn.execute("INSERT INTO transactions(id, source, date, description, amount, category) VALUES (?,?,?,?,?,?)",
-                         (f"p{i}", "demo", d, desc, amt, "Mercado" if "MERCADO" in desc else "Compras online"))
+                         (f"p{i}", "demo", d, desc, amt, "Mercado" if "MERCADO" in desc else "Compra de produtos"))
         n = add_product_link(conn, "Switch 2", pattern="amazonmktplc", amount=486.66)
         assert n == 2  # só o valor igual; a compra de R$ 50 não entra
         add_product_link(conn, "Monitor", pattern="mercado mercadolivre", amount=111.99)
         row = conn.execute("SELECT product, category FROM transactions WHERE id='p3'").fetchone()
-        assert (row["product"], row["category"]) == ("Monitor", "Compras online")  # sai de 'Mercado'
+        assert (row["product"], row["category"]) == ("Monitor", "Compra de produtos")  # sai de "Mercado"
         recategorize(conn)  # reaplicar tudo mantém o vínculo
         assert conn.execute("SELECT COUNT(*) FROM transactions WHERE product='Switch 2'").fetchone()[0] == 2
         assert conn.execute("SELECT product FROM transactions WHERE id='p2'").fetchone()[0] is None
@@ -144,3 +144,25 @@ def test_register_sale_from_income():
         assert (row["recebidas"], row["faltam"], row["falta_receber"]) == (2, 8, 3776.0)
         assert row["ultima"] == date(2027, 6, 9) and row["proxima"] == date(2026, 11, 9)
         assert up[up["id"] == sale_id]["parcela"].iloc[0] == "3/10"
+
+
+def test_latest_holdings_hides_zeroed_positions():
+    with session() as conn:
+        conn.execute("DELETE FROM holdings WHERE source='teste-zero'")
+        conn.executemany("INSERT INTO holdings(snapshot, source, asset, asset_type, value_brl) VALUES (?,?,?,?,?)",
+                         [("2099-01-01", "teste-zero", "Tesouro vendido", "FIXED_INCOME", 0.0),
+                          ("2099-01-01", "teste-zero", "Poeira", "CRYPTO", 0.004),
+                          ("2099-01-01", "teste-zero", "Tesouro IPCA+", "FIXED_INCOME", 300.1)])
+        hold = analytics.latest_holdings(conn)
+        conn.execute("DELETE FROM holdings WHERE source='teste-zero'")
+    assert list(hold[hold["source"] == "teste-zero"]["asset"]) == ["Tesouro IPCA+"]
+
+
+def test_lancamento_sem_categoria_durante_sincronizacao():
+    """Lançamentos novos ficam sem categoria até as regras rodarem; as telas não podem quebrar nesse meio-tempo."""
+    seed()
+    with session() as conn:
+        conn.execute("UPDATE transactions SET category=NULL WHERE id=(SELECT id FROM transactions WHERE amount < 0 LIMIT 1)")
+        df = analytics.transactions(conn)
+        assert df["category"].notna().all()
+        sorted(analytics.spending(df)["category"].unique())  # era aqui que dava TypeError

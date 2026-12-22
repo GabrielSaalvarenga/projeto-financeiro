@@ -30,11 +30,15 @@ def make(kind: str = "manual") -> Path:
     """Cria um backup agora. `kind`: manual | auto."""
     now = datetime.now()
     dest = backup_dir() / f"backup-{now.strftime(FMT)}-{kind}.zip"
+    while dest.exists():  # dois backups no mesmo segundo: um nunca pode sobrescrever o outro
+        now += timedelta(seconds=1)
+        dest = backup_dir() / f"backup-{now.strftime(FMT)}-{kind}.zip"
     with tempfile.TemporaryDirectory() as tmp:
         copy = Path(tmp) / "financas.db"
         src, dst = sqlite3.connect(config.DB_PATH), sqlite3.connect(copy)
         with dst:
             src.backup(dst)  # cópia consistente mesmo com o banco em uso
+        dst.execute("PRAGMA journal_mode=DELETE")  # o backup é um arquivo só (o banco do app usa WAL)
         src.close()
         dst.close()
         pdfs = sorted((config.BILLS_DIR / "importadas").glob("*.pdf")) if (config.BILLS_DIR / "importadas").exists() else []
@@ -92,6 +96,37 @@ def auto() -> Path | None:
     if due is None or datetime.now() < due:
         return None
     return make("auto")
+
+
+SAFETY_KIND = "restauracao"  # backup feito sozinho antes de restaurar (nunca é apagado sozinho)
+
+
+def restore(path: Path) -> Path:
+    """Volta os dados para os de um backup. Antes, guarda os dados atuais num backup "antes de restaurar"
+    (devolvido), para dar para desfazer. Os PDFs de contas do backup que não existem mais voltam também;
+    os que existem não são tocados."""
+    safety = make(SAFETY_KIND)
+    with tempfile.TemporaryDirectory() as tmp:
+        src_path = Path(tmp) / "financas.db"
+        with zipfile.ZipFile(path) as z:
+            src_path.write_bytes(z.read("financas.db"))
+            pdfs = [n for n in z.namelist() if n.startswith("contas/importadas/") and n.endswith(".pdf")]
+            dest_dir = config.BILLS_DIR / "importadas"
+            for n in pdfs:
+                target = dest_dir / Path(n).name
+                if not target.exists():
+                    dest_dir.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(z.read(n))
+        with session(src_path):  # backup antigo ganha as tabelas/colunas da versão atual
+            pass
+        src = sqlite3.connect(src_path)
+        dst = sqlite3.connect(config.DB_PATH, timeout=30)
+        try:
+            src.backup(dst)  # troca o conteúdo do banco inteiro, de uma vez
+        finally:
+            src.close()
+            dst.close()
+    return safety
 
 
 def open_for_view(path: Path) -> Path:

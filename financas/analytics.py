@@ -38,6 +38,9 @@ def transactions(conn) -> pd.DataFrame:
                      "LEFT JOIN accounts a ON a.id = t.account_id", conn, parse_dates=["date"])
     if df.empty:
         return df
+    # Durante uma sincronização os lançamentos novos ficam sem categoria até as regras rodarem; sem isto, a
+    # tela quebrava (NULL misturado com texto). "Outros" é o mesmo balde de quem não cai em nenhuma regra.
+    df["category"] = df["category"].fillna("Outros")
     df["card_tail"] = df["card_tail"].map(_tail4)
     df["month"] = df["date"].dt.strftime("%Y-%m")
     df["is_flow"] = ~df["category"].isin(non_spending())
@@ -588,9 +591,10 @@ def car_summary(conn) -> dict:
 # ---------- Patrimônio ----------
 
 def latest_holdings(conn) -> pd.DataFrame:
+    """Posição mais recente de cada origem, sem as zeradas (título vendido ou vencido que a corretora ainda lista)."""
     return pd.read_sql(
         """SELECT h.* FROM holdings h JOIN (SELECT source, MAX(snapshot) s FROM holdings GROUP BY source) m
-           ON m.source = h.source AND m.s = h.snapshot ORDER BY value_brl DESC""", conn)
+           ON m.source = h.source AND m.s = h.snapshot WHERE ABS(h.value_brl) >= 0.01 ORDER BY value_brl DESC""", conn)
 
 
 def net_worth_history(conn) -> pd.DataFrame:
@@ -649,3 +653,89 @@ def utility_bills(conn, provider: str) -> pd.DataFrame:
     b["amount_var"] = 100 * b["amount"].pct_change()
     b["cons_var"] = 100 * b["consumption"].pct_change()
     return b
+
+
+LOAN_CATEGORY = "Empréstimo concedido"
+CARD_FEES_RE = r"\bIOF\b|ROTATIVO|SEGURO|ANUIDADE|JUROS|ENCARGO|MULTA|TARIFA"
+
+
+def find_outflow(outs: list[dict], df: pd.DataFrame, tx_id: str) -> dict | None:
+    """O item de `loan_outflows` de um lançamento. Compra parcelada vira um item só (com o id da 1ª parcela):
+    qualquer parcela dela acha esse item, pela mesma loja e nº de parcelas."""
+    for o in outs:
+        if o["id"] == tx_id:
+            return o
+    row = df[df["id"] == tx_id]
+    if row.empty:
+        return None
+    r = row.iloc[0]
+    if r.get("account_type") != "CREDIT":
+        return None
+    desc = " ".join(str(r.get("description") or "").split()).upper()
+    n = int(pd.to_numeric(r.get("total_installments"), errors="coerce") or 1)
+    cands = [o for o in outs if o["kind"] == "cartao" and o["installments"] == n
+             and " ".join(o["description"].split()).upper() == desc]
+    if not cands:
+        return None
+    k = int(pd.to_numeric(r.get("installment_number"), errors="coerce") or 1)
+    start = (pd.Timestamp(r["date"]) - pd.DateOffset(months=k - 1)).date() if n > 1 else pd.Timestamp(r["date"]).date()
+    return min(cands, key=lambda o: abs((o["date"] - start).days))
+
+
+def loan_outflows(df: pd.DataFrame, linked_ids=(), limit: int = 150) -> list[dict]:
+    """Saídas que podem ser um empréstimo: Pix/TED da conta ou compra no cartão (feita para outra pessoa).
+    Compra parcelada vira uma linha só (valor total, data da 1ª parcela), e a ligação pega todas as parcelas.
+    Fica de fora o que já está ligado a um empréstimo e o que não é gasto (fatura, transferência entre contas…).
+    Cada item: id, kind ('conta'|'cartao'), date, description, amount (total, positivo), installments, parcel."""
+    if df.empty:
+        return []
+    linked = set(linked_ids)
+    out = df[(df["amount"] < 0) & ~df["id"].isin(linked)]
+    out = out[(out["is_flow"] | (out["category"] == LOAN_CATEGORY))
+              & ~out["product"].fillna("").str.startswith("Empréstimo a ")]
+    items: list[dict] = []
+    bank = out[out["account_type"] != "CREDIT"].sort_values("date", ascending=False).head(limit)
+    for r in bank.itertuples():
+        items.append({"id": r.id, "kind": "conta", "date": r.date.date(), "description": r.description or "",
+                      "counterparty": r.counterparty if isinstance(r.counterparty, str) else "",
+                      "amount": -float(r.amount), "installments": 1, "parcel": None, "card_tail": None})
+    card = out[out["account_type"] == "CREDIT"].copy()
+    # encargos do próprio cartão (IOF, rotativo, seguro, anuidade, juros) nunca são compra para outra pessoa
+    card = card[~card["description"].fillna("").str.upper().str.contains(CARD_FEES_RE, regex=True)]
+    if not card.empty:
+        tot = pd.to_numeric(card["total_installments"], errors="coerce").fillna(1).astype(int)
+        num = pd.to_numeric(card["installment_number"], errors="coerce").fillna(1).astype(int)
+        card = card.assign(p_tot=tot, p_num=num, p_amt=card["amount"].abs().round(2),
+                           p_desc=card["description"].fillna("").str.split().str.join(" ").str.upper())
+        # a mesma compra parcelada: mesma loja, mesmo nº de parcelas e a mesma data de compra (a última parcela às
+        # vezes vem com centavos de diferença, então o valor não entra na chave)
+        card["p_start"] = [(d - pd.DateOffset(months=int(k) - 1)).date() if t > 1 else d.date()
+                           for d, k, t in zip(card["date"], card["p_num"], card["p_tot"])]
+        for (_, desc, n), g in card.groupby(["account_id", "p_desc", "p_tot"], dropna=False, sort=False):
+            if n <= 1:  # compra à vista: cada lançamento é uma compra
+                for r in g.itertuples():
+                    items.append({"id": r.id, "kind": "cartao", "date": r.p_start, "description": r.description or "",
+                                  "counterparty": "", "amount": float(r.p_amt), "installments": 1,
+                                  "parcel": float(r.p_amt), "parcels": [float(r.p_amt)],
+                                  "card_tail": getattr(r, "card_tail", None)})
+                continue
+            g = g.sort_values("p_start")
+            clusters: list[list] = []
+            for r in g.itertuples():
+                if clusters and abs((r.p_start - clusters[-1][0].p_start).days) <= 6:
+                    clusters[-1].append(r)
+                else:
+                    clusters.append([r])
+            for rows in clusters:
+                rows.sort(key=lambda r: (r.p_num, r.date))
+                by_num = {int(r.p_num): float(r.p_amt) for r in rows}
+                amts = sorted(set(by_num.values()))
+                typical = max(amts, key=list(by_num.values()).count)
+                first = rows[0]
+                items.append({"id": first.id, "kind": "cartao", "date": first.p_start,
+                              "description": first.description or "", "counterparty": "",
+                              "amount": sum(by_num.values()) + (int(n) - len(by_num)) * typical,
+                              "installments": int(n), "parcel": typical, "parcels": amts,
+                              "card_tail": getattr(first, "card_tail", None)})
+    cards = sorted([i for i in items if i["kind"] == "cartao"], key=lambda i: i["date"], reverse=True)[:limit]
+    return [i for i in items if i["kind"] == "conta"] + cards

@@ -10,6 +10,7 @@ nao_gasto:
   - Empréstimo concedido
   - Empréstimo recebido
   - Pix no crédito (duplicado)   # a linha da fatura repete o Pix que já saiu na conta
+  - Compra cancelada             # compra desfeita e estornada (marcada na tela Produtos)
 
 # Contas cujo movimento é só dinheiro seu circulando entre contas/investimentos (pela instituição).
 # Tudo que acontece nelas vira esta categoria (fora de gastos e renda). Correção manual ainda vence.
@@ -31,13 +32,15 @@ regras:
   - {match: "\\bxp\\b|xp invest|binance|aplica[cç][aã]o|cdb|tesouro", categoria: Investimento}
   - {match: "posto|shell|ipiranga|petrobras|br mania|ale combust", categoria: Carro - Combustível}
   - {match: "ipva|detran|licenciamento|seguro auto|porto seguro|oficina|autope[cç]as|estacionamento|sem parar|veloe|conectcar", categoria: Carro - Outros}
-  - {match: "supermerc|mercado|atacad|hortifruti|bahamas|bretas|carrefour|assai|assaí", categoria: Mercado}
+  # lojas online antes de "Mercado": "MERCADO MERCADOLIVRE" e "MERCADOPAGO EBAZARCO" são Mercado Livre, não supermercado
+  - {match: "amazon|mercado ?livre|ebazar|shopee|magalu|aliexpress", categoria: Compra de produtos}
+  # "mercado" sozinho; "Mercado Pago" (Pix para qualquer loja) fica de fora
+  - {match: "supermerc|\\bmercado\\b(?! ?pago)|atacad|hortifruti|bahamas|bretas|carrefour|assai|assaí", categoria: Mercado}
   - {match: "ifood|rappi|restaurante|lanchonete|pizzar|burger|padaria|bar ", categoria: Alimentação fora}
   - {match: "uber|99app|99 taxi|cabify", categoria: Transporte}
   - {match: "farm[aá]cia|drogaria|droga raia|pacheco|unimed|hospital|laborat", categoria: Saúde}
   - {match: "netflix|spotify|disney|hbo|max\\.com|prime video|youtube|apple\\.com|google one|icloud|openai|anthropic|claude", categoria: Assinaturas}
   - {match: "claro|vivo|tim |oi fibra|internet|telecom", categoria: Telefone/Internet}
-  - {match: "amazon|mercado ?livre|shopee|magalu|aliexpress", categoria: Compras online}
 
 # Mapa das categorias do Open Finance (Pluggy) para as suas, usado quando nenhuma regra casar
 pluggy:
@@ -57,5 +60,5 @@ pluggy:
   Taxi and ride-hailing: Transporte
   Video streaming: Assinaturas
   Music streaming: Assinaturas
-  Online shopping: Compras online
+  Online shopping: Compra de produtos
   Telecommunications: Telefone/Internet

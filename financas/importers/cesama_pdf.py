@@ -1,4 +1,7 @@
-"""Leitor do PDF da fatura Cesama (Juiz de Fora — modelo de 2026). Regras fixas, sem IA.
+"""Leitor do PDF da fatura Cesama (Juiz de Fora). Regras fixas, sem IA.
+
+Dois modelos: o antigo (até a referência 09/2026) e o "Documento auxiliar de nota fiscal de água e saneamento
+eletrônica" (a partir de 10/2026), que não informa as datas das leituras nem a tarifa fixa.
 
 Extrai mês de referência, vencimento, total, leituras do hidrômetro (atual/anterior com datas), consumo,
 média, itens da conta (água, esgoto, Fundo Municipal de Saneamento) e o histórico de consumo.
@@ -28,8 +31,59 @@ def _d(s: str | None) -> str | None:
 def parse(path: Path) -> dict:
     with pdfplumber.open(path) as pdf:
         t = "\n".join(p.extract_text() or "" for p in pdf.pages)
+    fields = _parse_nf(t) if re.search(r"M[ÊE]S DE REFER[ÊE]NCIA", t) else _parse_old(t)
+    return {"provider": "cesama", "unit": "m3", "file": path.name, **fields}
 
-    out: dict = {"provider": "cesama", "unit": "m3", "file": path.name}
+
+def _item_name(name: str) -> str:
+    return "Fundo Municipal de Saneamento" if name.startswith("FUNDO MUNIC") else name.title()
+
+
+def _parse_nf(t: str) -> dict:
+    """Modelo de nota fiscal eletrônica (referência 10/2026 em diante)."""
+    out: dict = {}
+    # quadro do topo: "<matrícula> 03/2031 02/05/2031 R$ 82,50" (referência, emissão, total)
+    m = re.search(rf"DATA DE EMISS[ÃA]O\s+TOTAL A PAGAR\s*\n.*?\b(\d{{2}})/(\d{{4}})\s+{DATE}\s+R\$\s*{NUM}", t)
+    if m:
+        out["ref_month"], out["issue_date"], out["amount"] = f"{m[2]}-{m[1]}", _d(m[3]), _n(m[4])
+    # canhoto: "03/2031 15/05/2031 R$ 82,50" (referência, vencimento, total); a palavra PIX pode cair no meio
+    m = re.search(rf"VENCIMENTO\s+TOTAL A PAGAR\s*\n(?:.*\n)??.*?\b(\d{{2}})/(\d{{4}})\s+{DATE}\s+R\$\s*{NUM}", t)
+    if m:
+        out.setdefault("ref_month", f"{m[2]}-{m[1]}")
+        out.setdefault("amount", _n(m[4]))
+        out["due_date"] = _d(m[3])
+
+    # "200 212 30 12 12 9" (leitura anterior, atual, dias, consumo medido, faturado, médio)
+    m = re.search(r"DADOS DO CONSUMO.*?^(\d+) (\d+) (\d+) (\d+) (\d+) (\d+)\s*$", t, re.S | re.M)
+    if m:
+        out["meter_prev"], out["meter"], out["days"], out["consumption"], _, out["avg_m3"] = map(int, m.groups())
+    m = re.search(rf"Pr[óo]xima leitura:\s*{DATE}", t)
+    if m:
+        out["next_read"] = _d(m.group(1))
+
+    # tabela de serviços: "ÁGUA 50,00 0,00 0,00 0,00" (valor e as colunas de IBS/CBS), até a linha TOTAL
+    other = []
+    table = re.search(r"DESCRI[ÇC][ÃA]O\s+VALOR R\$.*?\n(.*?)^TOTAL\b", t, re.S | re.M)
+    for name, val in re.findall(r"^([^\W\d].*?)\s+(-?[\d.]+,\d{2})(?:\s+-?[\d.]+,\d{2})*\s*$",
+                                table.group(1) if table else "", re.M):
+        if name in ITEMS:
+            out[ITEMS[name]] = _n(val)
+        else:
+            other.append({"item": _item_name(name), "valor": _n(val)})
+    out["other_items"] = other
+    out["other_fees"] = round(sum(i["valor"] for i in other), 2)
+
+    # "Hidrômetro Referência 02/2031 01/2031 … MÉDIA" e, embaixo, "<hidrômetro> Consumo 8 10 … 9"
+    m = re.search(r"Refer[êe]ncia((?:\s+\d{2}/\d{4})+)\s+M[ÉE]DIA\s*\n.*?Consumo((?: \d+)+)", t)
+    months, used = (re.findall(r"(\d{2})/(\d{4})", m[1]), m[2].split()) if m else ([], [])
+    # só com um consumo para cada mês + a média: faltando algum, não dá para saber de qual mês é cada número
+    out["history"] = ({f"{y}-{mo}": int(c) for (mo, y), c in zip(months, used)} if len(used) == len(months) + 1 else {})
+    return out
+
+
+def _parse_old(t: str) -> dict:
+    """Modelo antigo (até a referência 09/2026)."""
+    out: dict = {}
     m = re.search(r"Refer[êe]ncia\s+Categoria\s*\n\s*(\d{2})/(\d{4})", t)
     if m:
         out["ref_month"] = f"{m.group(2)}-{m.group(1)}"
@@ -56,8 +110,7 @@ def parse(path: Path) -> dict:
         if name in ITEMS:
             out[ITEMS[name]] = val
         else:
-            other.append({"item": "Fundo Municipal de Saneamento" if name.startswith("FUNDO MUNIC") else name.title(),
-                          "valor": val})
+            other.append({"item": _item_name(name), "valor": val})
     out["other_items"] = other
     out["other_fees"] = round(sum(i["valor"] for i in other), 2)
 

@@ -94,8 +94,10 @@ def import_folder(conn, folder: Path) -> dict:
                  "VALUES (?,?,?,?,?,?,?)", (ACCOUNT_ID, "wise", "Wise", "Wise – viagem 2026", "BANK", 0.0,
                                              max(r["date"] for r in rows)))
     for r in rows:
-        conn.execute("INSERT OR REPLACE INTO transactions(id, account_id, source, date, description, amount, category, "
-                     "manual_category) VALUES (?,?,?,?,?,?,?,?)",
+        conn.execute("INSERT INTO transactions(id, account_id, source, date, description, amount, category, "
+                     "manual_category) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET date=excluded.date, "
+                     "description=excluded.description, amount=excluded.amount, category=excluded.category, "
+                     "manual_category=excluded.manual_category",  # reimportar não apaga subdivisão nem comentário
                      (r["id"], ACCOUNT_ID, "wise", r["date"], r["description"], r["amount"], r["category"],
                       r["category"]))
     log_sync(conn, "wise", True, f"{summary['n']} lançamentos (câmbio efetivo R$ {summary['rate']:.4f}/€)")
