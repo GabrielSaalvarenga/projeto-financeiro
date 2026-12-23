@@ -320,7 +320,7 @@ CATEGORY_ICONS = {
     "carro": "directions_car", "alimentação fora": "restaurant", "lazer": "theater_comedy", "energia": "bolt",
     "água": "water_drop", "telefone/internet": "wifi", "transporte": "commute", "assinaturas": "autorenew",
     "presentes e doações": "redeem", "educação": "school", "investimento": "trending_up", "salário": "work",
-    "outros": "more_horiz",
+    "outros": "more_horiz", "saque": "local_atm", "pagamento a pessoa": "person", "outras entradas": "payments",
 }
 # Marca de instituição: monograma em bloco (não é o logotipo oficial). Cor só ajuda; as letras identificam.
 INSTITUTIONS = {"inter": ("In", "#F26A1B", "#FFFFFF"), "xp": ("XP", "#1B1B1B", "#FFFFFF"),

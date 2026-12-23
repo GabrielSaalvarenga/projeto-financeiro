@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import json
 
+from . import categorias
 from . import categorize as cz
+from . import dinheiro
 from . import produtos
 
 INVESTMENT = "Investimento"
@@ -46,24 +48,60 @@ class Blocked(ValueError):
 def is_spending(conn, tx_id: str) -> bool:
     """Saída que conta como gasto pela categoria automática (regras/banco), ignorando a correção manual atual."""
     r = conn.execute("SELECT t.description, t.counterparty, t.source_category, t.amount, t.counterparty_ispb, "
-                     "a.force_category FROM transactions t LEFT JOIN accounts a ON a.id=t.account_id WHERE t.id=?",
+                     "a.force_category, CASE WHEN json_valid(t.raw) THEN json_extract(t.raw, '$.operationType') END AS operation "
+                     "FROM transactions t LEFT JOIN accounts a ON a.id=t.account_id WHERE t.id=?",
                      (tx_id,)).fetchone()
     if r is None or r["amount"] >= 0:
         return False
     auto = r["force_category"] or cz.categorize(r["description"], r["counterparty"], r["source_category"],
-                                                r["amount"], cz.user_rules(conn), r["counterparty_ispb"])
-    return auto not in cz.non_spending()
+                                                r["amount"], cz.user_rules(conn), r["counterparty_ispb"], r["operation"])
+    return auto not in cz.non_spending() or auto == cz.WITHDRAWAL
 
 
 def allowed_categories(conn, tx_id: str, cats: list[str]) -> list[str]:
-    """Categorias que podem ser escolhidas para este lançamento: um gasto nunca vira Investimento."""
-    return [c for c in cats if not (c == INVESTMENT and is_spending(conn, tx_id))]
+    """Categorias que podem ser escolhidas para este lançamento: um gasto nunca vira Investimento, e só uma saída
+    da conta ou do cartão pode ser Saque. Entradas e saídas têm listas separadas e as desativadas ficam de fora; a
+    categoria atual aparece sempre."""
+    t = conn.execute("SELECT amount, category FROM transactions WHERE id=?", (tx_id,)).fetchone()
+    if t is not None:
+        have = set(cats)
+        cats = [c for c in categorias.options(conn, t["amount"], t["category"]) if c in have]
+    spending, withdrawal = is_spending(conn, tx_id), can_be_withdrawal(conn, tx_id)
+    return [c for c in cats if not (c == INVESTMENT and spending) and not (c == cz.WITHDRAWAL and not withdrawal)]
+
+
+def can_be_withdrawal(conn, tx_id: str) -> bool:
+    r = conn.execute("SELECT amount, account_id FROM transactions WHERE id=?", (tx_id,)).fetchone()
+    return r is not None and r["amount"] < 0 and r["account_id"] != cz.CASH_ACCOUNT
+
+
+def _spent(conn, tx_id: str) -> bool:
+    """É um saque (ou dinheiro recebido) de que algum gasto já lançado depende?"""
+    return dinheiro.is_needed(conn, tx_id)
+
+
+_SPENT_MSG = ("O dinheiro deste saque já foi usado em gastos lançados. Apague antes esses gastos (em Gastos → Dinheiro "
+              "físico) para mudar a categoria.")
 
 
 def check(conn, tx_id: str, category: str | None) -> None:
     if category == INVESTMENT and is_spending(conn, tx_id):
         raise Blocked("Um gasto não pode ir para **Investimento**. Se o dinheiro foi emprestado a alguém, escolha "
                       f"**{LOAN}**; se foi para uma conta sua, **Transferência interna**.")
+    t = conn.execute("SELECT amount, category FROM transactions WHERE id=?", (tx_id,)).fetchone()
+    if category and t is not None and category != t["category"]:
+        _check_active(conn, category)
+        if t["amount"] < 0 and categorias.kind(conn, category) == categorias.IN:
+            raise Blocked(f"**{category}** é uma categoria de entrada e este lançamento é uma saída.")
+    if category == cz.WITHDRAWAL and not can_be_withdrawal(conn, tx_id):
+        raise Blocked("Só uma saída da conta ou do cartão pode ser marcada como **Saque**.")
+    if t is not None and t["category"] == cz.WITHDRAWAL and category != cz.WITHDRAWAL and _spent(conn, tx_id):
+        raise Blocked(_SPENT_MSG)
+
+
+def _check_active(conn, category: str) -> None:
+    if category in cz.disabled_categories(conn):
+        raise Blocked(f"**{category}** está desativada. Para usar de novo, reative em Configurações → Categorias.")
 
 
 def _label(conn, tx_id: str) -> str:
@@ -101,6 +139,7 @@ def set_rule(conn, name: str, category: str, tx_id: str | None = None) -> tuple[
     """Cria/troca a regra "sempre que aparecer este nome" e grava no histórico. Retorna (nº de lançamentos, id)."""
     if tx_id:
         check(conn, tx_id, category)
+    _check_active(conn, category)  # a regra vale para os próximos, mesmo que este lançamento já esteja nela
     pattern = cz.normalize(name)
     prev = conn.execute("SELECT category FROM user_rules WHERE pattern=?", (pattern,)).fetchone()
     n = cz.add_rule(conn, name, category)
@@ -163,6 +202,8 @@ def undo(conn, change_id: int) -> str:
     else:
         if _state(conn, c["tx_id"]) is None:
             raise Blocked("O lançamento não existe mais no banco.")
+        if _spent(conn, c["tx_id"]):
+            raise Blocked(_SPENT_MSG)
         if c["kind"] == "produto":
             extra = json.loads(c["extra"] or "{}")
             now = produtos.current(conn, c["tx_id"])

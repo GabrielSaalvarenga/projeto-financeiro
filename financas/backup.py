@@ -137,6 +137,6 @@ def open_for_view(path: Path) -> Path:
     if not db.exists():
         with zipfile.ZipFile(path) as z:
             db.write_bytes(z.read("financas.db"))
-        with session(db):  # cria tabelas/colunas que um backup antigo não tinha
-            pass
+    with session(db):  # sempre: a cópia pode ter sido aberta por uma versão anterior, sem as tabelas/colunas novas
+        pass
     return db

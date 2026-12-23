@@ -21,9 +21,9 @@ import streamlit as st
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from financas import __version__, analytics, backup, config, logs, periodo, settings  # noqa: E402
-from financas import correcoes, produtos  # noqa: E402
+from financas import categorias, correcoes, dinheiro, pessoas, produtos  # noqa: E402
 from financas import sync as syncjob  # noqa: E402
-from financas.categorize import (add_product_link, add_rule, all_categories, all_tags, delete_product_link,  # noqa: E402
+from financas.categorize import (CASH_ACCOUNT, OLD_WITHDRAWAL, PERSON_PAYMENT, UNASSIGNED, WITHDRAWAL, add_product_link, add_rule, all_categories, all_tags, delete_product_link,  # noqa: E402
                                  delete_rule, non_spending, normalize, recategorize, set_comment, set_tag,
                                  purchase_key, store_pattern)
 from financas.db import local_time  # noqa: E402
@@ -306,17 +306,17 @@ if len(_owners) > 1:
 
 # ---------------- navegação: menu agrupado e um endereço por tela (?tela=gastos)
 NAV_ICONS = {"Começar": "flag", "Visão geral": "space_dashboard", "Gastos": "receipt_long", "Produtos": "shopping_bag",
-             "Entradas": "savings",
+             "Entradas": "savings", "Pessoas": "groups",
              "Cartão": "credit_card", "Previsão": "event_upcoming", "Contas de consumo": "bolt",
              "Empréstimos e vendas": "handshake", "Carro": "directions_car", "Investimentos": "trending_up",
              "Sincronizar": "sync", "Configurações": "settings"}
 NAV_GROUPS = [("", ["Visão geral"]),
-              ("Dia a dia", ["Gastos", "Produtos", "Entradas", "Cartão", "Contas de consumo"]),
+              ("Dia a dia", ["Gastos", "Produtos", "Entradas", "Cartão", "Contas de consumo", "Pessoas"]),
               ("Compromissos", ["Empréstimos e vendas", "Previsão"]),
               ("Patrimônio", ["Investimentos", "Carro"]),
               ("Painel", ["Sincronizar", "Configurações", "Começar"])]
 SLUGS = {"Começar": "comecar", "Visão geral": "visao-geral", "Gastos": "gastos", "Produtos": "produtos",
-         "Entradas": "entradas",
+         "Entradas": "entradas", "Pessoas": "pessoas",
          "Cartão": "cartao", "Previsão": "previsao", "Contas de consumo": "contas", "Empréstimos e vendas": "emprestimos",
          "Carro": "carro", "Investimentos": "investimentos", "Sincronizar": "sincronizar", "Configurações": "configuracoes"}
 BY_SLUG = {v: k for k, v in SLUGS.items()}
@@ -337,6 +337,26 @@ if st.query_params.get("tela") != SLUGS[page]:
 def _nav(name: str) -> None:
     st.session_state["page"] = name
 
+
+def goto_cash() -> None:
+    """Abre Gastos no bloco Dinheiro físico, já com a saída aberta."""
+    st.session_state["page"] = "Gastos"
+    st.session_state["din_open"] = True
+
+
+def cash_sources(bal: dict) -> str:
+    """De onde veio o dinheiro que espera saída: "R$ 300,00 de saques · R$ 500,00 de dinheiro recebido"."""
+    return " · ".join(f"{brl(v)} {name}" for v, name in ((bal["withdrawn"], "de saques"),
+                                                         (bal["received"], "de dinheiro recebido")) if v)
+
+
+with session() as conn:
+    CASH = dinheiro.balance(conn)  # dinheiro que espera saída: o aviso fica à vista em todas as telas
+if CASH["total"] or CASH["short"]:
+    st.sidebar.button("Dinheiro a conferir" if CASH["short"] else f"Falta dar saída: {brl(CASH['total'])}", key="nav_saque",
+                      icon=":material/local_atm:", on_click=goto_cash, type="primary", use_container_width=True,
+                      help=(f"{cash_sources(CASH)}. " if CASH["total"] else "").replace("$", "\\$")
+                           + "O aviso some quando todo o dinheiro tiver saída.")
 
 for _group, _names in NAV_GROUPS:
     if _group:
@@ -528,7 +548,7 @@ def fix_request(row, new_cat: str | None, scope_: str, name: str, tag: str | Non
     amount = float(getattr(row, "amount", None) if pd.notna(getattr(row, "amount", None)) else -row.value)
     return {"tx_id": row.id, "label": " · ".join(x for x in (f"{row.date:%d/%m/%Y}", txt(row.counterparty) or
                                                                txt(row.description), brl(abs(amount))) if x),
-            "amount": amount, "old": row.category, "new": new_cat, "rule": scope_ != "Só este lançamento",
+            "amount": amount, "date": row.date.date(), "old": row.category, "new": new_cat, "rule": scope_ != "Só este lançamento",
             "name": name, "tag": tag, "old_tag": txt(getattr(row, "tag", None)) or None}
 
 
@@ -552,7 +572,14 @@ def fix_confirm_body(p: dict, in_dialog: bool) -> None:
         lines.append(visual.row_html("", "Subdivisão", "", p["tag"] or "nenhuma"))
     visual.rows(lines)
     if p["new"] and p["amount"] < 0:
-        if p["new"] in ns and p["old"] not in ns:
+        if p["new"] == WITHDRAWAL and p["old"] != WITHDRAWAL:
+            with session() as conn:
+                start = dinheiro.since(conn)
+            st.info(f"Vira um saque de **{brl(abs(p['amount']))}**: continua nos gastos como "
+                    + (f"**{OLD_WITHDRAWAL}**, sem pedir saída, porque é de antes de {start:%d/%m/%Y}, a data de início "
+                       "do controle." if start and p["date"] < start else
+                       f"**{UNASSIGNED}** até você dizer para onde o dinheiro foi."), icon=":material/local_atm:")
+        elif p["new"] in ns and p["old"] not in ns:
             st.warning(f"Esta saída de **{brl(abs(p['amount']))}** vai **sair dos gastos** (como {p['new']}).",
                        icon=":material/warning:")
         elif p["new"] not in ns and p["old"] in ns:
@@ -630,6 +657,439 @@ def corrections_history() -> None:
                 undo_dialog(c)
 
 
+def cash_origin(t: pd.DataFrame, r) -> str:
+    """De onde saiu um gasto em dinheiro: de quais saques e quanto do recebido ("" se não é gasto em dinheiro)."""
+    if not isinstance(getattr(r, "cash_from", None), list):
+        return ""
+    days = t.set_index("id")["date"]
+    return " · ".join(f"{brl(c / 100)} " + (f"do saque de {days[wid]:%d/%m/%Y}" if wid else "de dinheiro recebido")
+                      for wid, c in r.cash_from)
+
+
+def cash_actions(r) -> None:
+    """No detalhe de um lançamento: dar saída a um saque, marcar uma saída como saque ou apagar o que é em dinheiro."""
+    if r.category == WITHDRAWAL and r.amount < 0:
+        if r.cash_old:
+            visual.scope("Saque de antes da data de início do controle: conta como gasto comum e não pede saída. Para "
+                         "incluir, mude a data em Gastos → Dinheiro físico.")
+        elif r.cash_left > 0.004:
+            st.warning(f"**{brl(r.cash_left)}** deste saque ainda não tiveram saída.".replace("$", "\\$"),
+                       icon=":material/local_atm:")
+            if st.button("Dar saída ao dinheiro", key=f"tx_cash_{r.id}", icon=":material/call_split:", type="primary"):
+                goto_cash()
+                st.rerun()
+        else:
+            visual.scope("Todo o dinheiro deste saque já teve saída.")
+    elif r.account_id == CASH_ACCOUNT:
+        with st.popover("Apagar este lançamento", icon=":material/delete:"):
+            st.markdown("O valor volta para **Falta dar saída**." if r.amount < 0 else
+                        "O lançamento some dos totais e do dinheiro em mãos.")
+            st.caption("Errou o valor ou a data? Apague e lance de novo.")
+            if st.button("Apagar de vez", key=f"tx_cash_del_{r.id}", type="primary"):
+                try:
+                    with session() as conn:
+                        dinheiro.delete(conn, r.id)
+                    cash_message("Lançamento em dinheiro apagado.")
+                except dinheiro.Blocked as e:
+                    cash_message(str(e), ok=False)
+                st.rerun()
+    elif r.amount < 0:
+        if st.button("Isto foi um saque em dinheiro", key=f"tx_mark_{r.id}", icon=":material/local_atm:",
+                     help="Use quando o app não reconheceu o saque. Depois você diz para onde o dinheiro foi. Para "
+                          "ensinar o app a reconhecer os próximos, escolha a categoria Saque acima e “Sempre que "
+                          "aparecer este nome”."):
+            st.session_state["fix_pending"] = fix_request(r, WITHDRAWAL, "Só este lançamento", "",
+                                                          r.tag if isinstance(r.tag, str) else None)
+            st.rerun(scope="fragment")
+
+
+def cash_message(text: str, ok: bool = True) -> None:
+    st.session_state["din_msg"] = (text, ok)
+
+
+def show_cash_message() -> None:
+    if msg := st.session_state.pop("din_msg", None):
+        (st.success if msg[1] else st.error)(msg[0].replace("$", "\\$"))
+        # o bloco pode estar fora da vista quando a página recarrega: o aviso flutuante aparece sempre
+        st.toast(msg[0].replace("$", "\\$"), icon=":material/check_circle:" if msg[1] else ":material/error:")
+
+
+# ------------------------------------------------------------------ ficha de pessoas: o mesmo campo em todas as telas
+def person_picker(label: str, key: str) -> dict | None:
+    """Campo "pessoa" ligado à ficha única. Dá para escolher quem existe ou digitar um nome novo; se o nome novo parece
+    com alguém já cadastrado, pergunta antes de criar outra ficha. Nada é gravado aqui: quem salva chama save_person.
+    Devolve {"name", "id", "rename"} ou None (vazio, ou falta responder se é a mesma pessoa)."""
+    with session() as conn:
+        everyone = pessoas.everyone(conn)
+    typed = st.selectbox(label, [p["name"] for p in everyone], index=None, key=key,
+                         accept_new_options=True, placeholder="Digite o nome completo",
+                         help="Escolha quem já está na ficha ou digite um nome novo e aperte Enter.")
+    typed = pessoas.clean(typed)
+    if not typed:
+        return None
+    with session() as conn:
+        same, near = pessoas.find(conn, typed), pessoas.similar(conn, typed)
+    if same:
+        return {"name": same["name"], "id": same["id"], "rename": None}
+    if not near:
+        visual.scope(f"Pessoa nova: “{typed}” entra na ficha quando você salvar.")
+        return {"name": typed, "id": None, "rename": None}
+    options: dict[str, dict] = {}
+    for p in near[:4]:
+        if pessoas.completes(typed, p["name"]):
+            options[f"É {p['name']}: completar o nome para {typed}"] = {"name": typed, "id": p["id"], "rename": typed}
+        options[f"É {p['name']}: usar a ficha como está"] = {"name": p["name"], "id": p["id"], "rename": None}
+    options[f"É outra pessoa: cadastrar {typed}"] = {"name": typed, "id": None, "rename": None}
+    pick = st.radio("Já existe alguém com nome parecido. É a mesma pessoa?", list(options), index=None,
+                    key=f"{key}_same_{normalize(typed)}")
+    return options[pick] if pick else None
+
+
+def save_person(conn, who: dict | None) -> tuple[int | None, str]:
+    """Grava a escolha do person_picker: cadastra, completa o nome ou só usa a ficha. Devolve (id, nome)."""
+    if not who:
+        return None, ""
+    if who["id"] is None:
+        pid = pessoas.add(conn, who["name"])
+    else:
+        pid = who["id"]
+        if who["rename"]:
+            pessoas.rename(conn, pid, who["rename"])
+    return pid, conn.execute("SELECT name FROM people WHERE id=?", (pid,)).fetchone()[0]
+
+
+# ------------------------------------------------------------------ dinheiro físico
+def _cash_toggle() -> None:
+    st.session_state["din_open"] = not st.session_state.get("din_open")
+
+
+def cash_spend_form(total: float) -> None:
+    """Lançar um gasto em dinheiro. O dono só diz o valor: de onde saiu (saque ou recebido) o app calcula."""
+    ss = st.session_state
+    k = f"din_s_{ss.get('din_n', 0)}"
+    today = date.today()
+    a, b = st.columns(2)
+    amount = a.number_input("Valor (R$)", min_value=0.0, step=10.0, format="%.2f", key=f"{k}_v")
+    with session() as conn:
+        cats = dinheiro.categories(conn)
+    cat = b.selectbox("Para onde foi", cats, index=None, key=f"{k}_c", accept_new_options=True,
+                      placeholder="Escolha ou digite a categoria",
+                      help="Pagou alguém por algo sem categoria própria? Use Pagamento a pessoa. Depositou de volta na sua "
+                           "conta? Use Transferência interna. Pagou a fatura do cartão? Use Pagamento de fatura. Esses "
+                           "dois últimos dão saída ao dinheiro sem contar como gasto novo.")
+    a, b = st.columns(2)
+    day = a.date_input("Dia do gasto", value=today, max_value=today, format="DD/MM/YYYY", key=f"{k}_d",
+                       min_value=date(2000, 1, 1), help="O valor não pode passar do dinheiro que havia nesse dia.")
+    room, fits = total, None
+    if day:
+        with session() as conn:
+            room = dinheiro.room_on(conn, day)
+            fits = dinheiro.first_day_for(conn, amount) if amount > 0 else None
+    what = b.text_input("O que foi (opcional)", key=f"{k}_o", placeholder="ex.: feira, aluguel de dezembro")
+    asked = st.session_state.get(f"{k}_p")
+    who = person_picker("Para quem você pagou " + ("(obrigatório)" if cat == PERSON_PAYMENT else "(opcional)"), f"{k}_p")
+    over = dinheiro.cents(amount) > dinheiro.cents(room)
+    if dinheiro.cents(amount) > dinheiro.cents(total):
+        st.error(f"Você tem {brl(total)} em dinheiro. Registre antes a entrada do que falta.".replace("$", "\\$"))
+    elif over:  # cabe hoje, mas não cabia naquele dia
+        st.error((f"Em {day:%d/%m/%Y} dava para gastar até {brl(room)}."
+                  + (f" Este valor cabe a partir de {fits:%d/%m/%Y}." if fits else "")).replace("$", "\\$"))
+    elif amount > 0:
+        rest = total - amount
+        visual.scope(f"Depois deste lançamento falta dar saída a {brl(rest)}." if rest > 0.004 else
+                     "Com este lançamento, todo o dinheiro tem saída.")
+    elif day:
+        visual.scope(f"Em {day:%d/%m/%Y} dá para gastar até {brl(room)}.")
+    undecided = bool(asked) and who is None
+    if undecided:
+        visual.scope("Para lançar, diga se é a mesma pessoa.")
+    no_name = cat == PERSON_PAYMENT and who is None and not undecided
+    if no_name:
+        st.warning("Falta dizer para quem você pagou.", icon=":material/person:")
+    if st.button("Lançar saída", type="primary", key=f"{k}_ok", icon=":material/check:",
+                 disabled=VIEW is not None or over or amount <= 0 or not cat or not day or undecided or no_name):
+        try:
+            with session() as conn:
+                pid, _ = save_person(conn, who)
+                dinheiro.spend(conn, amount, day, cat, what, pid)
+        except (dinheiro.Blocked, pessoas.Invalid) as e:
+            cash_message(str(e), ok=False)
+            st.rerun()
+        ss["din_n"] = ss.get("din_n", 0) + 1
+        done = dinheiro.cents(amount) == dinheiro.cents(total)
+        if done:
+            ss["din_open"] = False
+        cash_message(f"{brl(amount)} em {cat} lançado em {day:%d/%m/%Y}. " + (
+            "Todo o dinheiro tem saída." if done else f"Ainda falta dar saída a {brl(total - amount)}."))
+        st.rerun()
+
+
+def cash_panel() -> None:
+    """Gastos → Dinheiro físico: um total só a dar saída, com a descrição de quanto veio de saque e de entrada."""
+    with session() as conn:
+        everything, start = dinheiro.withdrawals(conn), dinheiro.since(conn)
+    opened = bool(st.session_state.get("din_open")) and CASH["total"] > 0
+    with st.container(border=True, key="din_box"):
+        st.html('<p class="pf-eyebrow">Dinheiro físico</p>')
+        show_cash_message()
+        if CASH["short"]:
+            st.error(f"Há {brl(CASH['short'])} em gastos sem dinheiro para cobrir: o banco mudou ou retirou um saque. "
+                     "Apague ou refaça um dos gastos abaixo.".replace("$", "\\$"))
+        if CASH["total"]:
+            a_, b_ = st.columns([5, 1.6], vertical_alignment="center")
+            with a_:
+                visual.hero("Falta dar saída", brl(CASH["total"]), cash_sources(CASH))
+            b_.button("Fechar" if opened else "Dar saída", key="din_go", on_click=_cash_toggle,
+                      type="secondary" if opened else "primary", use_container_width=True, disabled=VIEW is not None)
+            if opened:
+                cash_spend_form(CASH["total"])
+            if CASH["withdrawn"]:
+                visual.scope(f"O dinheiro de saque sai primeiro. Enquanto não tem saída, conta nos gastos como "
+                             f"“{UNASSIGNED}”; o recebido só conta quando você gasta.")
+        elif not CASH["short"]:
+            visual.scope("Nenhum dinheiro esperando saída.")
+        st.button("Registrar dinheiro recebido", key="din_to_in", icon=":material/arrow_forward:",
+                  on_click=goto_cash_in, use_container_width=True, disabled=VIEW is not None)
+        cash_statement()
+        cash_since_form(everything, start)
+
+
+def cash_statement() -> None:
+    """Onde ficam os lançamentos em dinheiro: os últimos lançados e o extrato por dia, com o saldo em mãos."""
+    with session() as conn:
+        rows = dinheiro.statement(conn)
+    last = sorted((r for r in rows if r["mine"]), key=lambda r: -r["seq"])[:5]
+    if not last:
+        return
+    st.html('<hr class="pf-sep">')
+    st.html('<p class="pf-eyebrow">Últimos lançamentos em dinheiro</p>')
+    visual.scope("Na ordem em que você lançou. A seta abre o detalhe, onde dá para apagar. As saídas também estão em "
+                 "Lançamentos, mais abaixo, no dia do gasto.")
+    for i, r in enumerate(last):
+        a_, b_ = st.columns([12, 1], vertical_alignment="center")
+        a_.html(visual.row_html(visual.mark(r["category"], "category", small=True), r["category"],
+                                " · ".join(x for x in (f"{date.fromisoformat(r['date']):%d/%m/%Y}", r["description"],
+                                                       r["counterparty"]) if x),
+                                ("+ " if r["amount"] > 0 else "− ") + brl(abs(r["amount"]))))
+        if b_.button("", icon=":material/chevron_right:", key=f"din_last_{i}", type="tertiary", help="Ver o detalhe"):
+            tx_dialog(r["id"])
+    with st.expander("Extrato do dinheiro físico, com o saldo de cada dia", icon=":material/receipt_long:"):
+        visual.table(pd.DataFrame({
+            "Dia": [f"{date.fromisoformat(r['date']):%d/%m/%Y}" for r in reversed(rows)],
+            "Valor": [("+ " if r["amount"] > 0 else "− ") + brl(abs(r["amount"])) for r in reversed(rows)],
+            "Em mãos": [brl(r["balance"]) for r in reversed(rows)],
+            "O que foi": [r["description"] + (f" · {r['counterparty']}" if r["counterparty"] else "") for r in reversed(rows)]}), use_container_width=True, hide_index=True)
+
+
+def cash_since_form(everything: list[dict], start: date | None) -> None:
+    """Data de início do controle: antes dela, o saque conta como gasto comum e não pede destino."""
+    with st.expander(f"Controle de saques desde {start:%d/%m/%Y}" if start else "Controle de saques: todos",
+                     icon=":material/event:"):
+        visual.scope(f"Saque anterior a esta data conta nos gastos como “{OLD_WITHDRAWAL}” e não pede saída.")
+        first = min((date.fromisoformat(w["date"]) for w in everything), default=date.today())
+        new = st.date_input("Data de início", value=start or first, max_value=date.today(), format="DD/MM/YYYY",
+                            min_value=min(first, start or first, date(2000, 1, 1)), key=f"din_since_{start}")
+        if not new:
+            return
+        unexplained = [w for w in everything if w["left"] > 0]
+        ask = [w for w in unexplained if w["date"] >= new.isoformat()]
+        old = [w for w in unexplained if w["date"] < new.isoformat()]
+        visual.scope(f"Com {new:%d/%m/%Y}: {_plural(len(ask), 'saque pede', 'saques pedem')} saída "
+                     f"({brl(sum(w['left'] for w in ask))}) e {_plural(len(old), 'conta', 'contam')} como gasto comum "
+                     f"({brl(sum(w['left'] for w in old))}). O total dos gastos não muda.")
+        if st.button("Salvar data de início", key="din_since_ok", icon=":material/check:",
+                     disabled=new == start or VIEW is not None):
+            with session() as conn:
+                dinheiro.set_since(conn, new)
+            cash_message(f"Controle de saques a partir de {new:%d/%m/%Y}.")
+            st.rerun()
+
+
+def goto_cash_in() -> None:
+    st.session_state["page"] = "Entradas"
+    st.session_state["din_in"] = True
+
+
+def cash_in_panel() -> None:
+    """Entradas → dinheiro recebido em mãos, sempre com o nome de quem deu."""
+    ss = st.session_state
+    with st.container(border=True, key="din_in_box"):
+        a_, b_ = st.columns([3, 1.6], vertical_alignment="center")
+        a_.html('<p class="pf-eyebrow">Dinheiro físico recebido</p>')
+        opened = bool(ss.get("din_in"))
+        if b_.button("Fechar" if opened else "Registrar dinheiro recebido", key="din_in_btn", use_container_width=True,
+                     icon=":material/close:" if opened else ":material/add_circle:", disabled=VIEW is not None):
+            ss["din_in"] = not opened
+            st.rerun()
+        show_cash_message()
+        if not opened:
+            visual.scope("Recebeu em dinheiro vivo? Registre aqui o valor e de quem foi.")
+            return
+        visual.scope("Se depois você depositar esse dinheiro na conta, lance a saída como Transferência interna e corrija "
+                     "o depósito para Transferência interna também: senão ele conta como entrada duas vezes.")
+        k = f"din_in_{ss.get('din_n', 0)}"
+        a, b = st.columns(2)
+        amount = a.number_input("Valor recebido (R$)", min_value=0.0, step=50.0, format="%.2f", key=f"{k}_v")
+        with b:
+            who = person_picker("De quem você recebeu", f"{k}_p")
+        a, b, c = st.columns(3)
+        day = a.date_input("Dia", value=date.today(), max_value=date.today(), format="DD/MM/YYYY", key=f"{k}_d")
+        with session() as conn:
+            kinds = dinheiro.in_categories(conn)
+        kind = b.selectbox("Tipo de entrada", kinds, key=f"{k}_c")
+        note = c.text_input("Observação (opcional)", key=f"{k}_o", placeholder="ex.: aluguel da sala")
+        missing = ([] if amount > 0 else ["informar o valor"]) + ([] if who else ["dizer de quem foi"])
+        if missing:
+            visual.scope("Para registrar, falta: " + ", ".join(missing) + ".")
+        if st.button("Registrar entrada", type="primary", key=f"{k}_ok", icon=":material/check:",
+                     disabled=bool(missing) or not day or VIEW is not None):
+            try:
+                with session() as conn:
+                    pid, name = save_person(conn, who)
+                    dinheiro.receive(conn, amount, day, pid, kind, note)
+            except (dinheiro.Blocked, pessoas.Invalid) as e:
+                cash_message(str(e), ok=False)
+                st.rerun()
+            ss["din_n"] = ss.get("din_n", 0) + 1
+            ss["din_in"] = False
+            cash_message(f"{brl(amount)} recebidos de {name} em dinheiro. O valor entrou em Falta dar saída.")
+            st.rerun()
+
+
+@st.dialog("Desativar categoria")
+def category_off_dialog(name: str, n: int, rules: int) -> None:
+    st.markdown(f"**{name}** sai das listas a partir de agora.")
+    visual.notes(None, [
+        f"{_plural(n, 'lançamento que já está nela continua', 'lançamentos que já estão nela continuam')} como {name}." if n
+        else "Nenhum lançamento usa esta categoria.",
+        "Para mudar um deles, abra o lançamento e corrija à mão.",
+        "Lançamento novo que as regras poriam nela passa a cair em Outros (ou Pix enviado, Outras entradas…)."
+        + (f" Isso vale também para {_plural(rules, 'regra sua', 'regras suas')} “sempre que aparecer este nome”."
+           if rules else ""),
+        "Dá para reativar quando quiser."])
+    a, b = st.columns(2)
+    if a.button("Desativar", type="primary", use_container_width=True, key="cat_off_ok"):
+        try:
+            with session() as conn:
+                categorias.disable(conn, name)
+            st.session_state["cat_msg"] = (f"{name} desativada. O que já estava nela não mudou.", True)
+        except categorias.Invalid as e:
+            st.session_state["cat_msg"] = (str(e), False)
+        st.rerun()
+    if b.button("Cancelar", use_container_width=True):
+        st.rerun()
+
+
+def categories_panel() -> None:
+    """Configurações → Categorias: ver as que existem, criar e desativar."""
+    ss = st.session_state
+    st.subheader("Categorias")
+    if msg := ss.pop("cat_msg", None):
+        (st.success if msg[1] else st.error)(msg[0])
+    with st.container(border=True, key="cat_box"):
+        names = {"Saídas": categorias.OUT, "Entradas": categorias.IN, "Neutras": categorias.NEUTRAL}
+        tab = st.segmented_control("Tipo", list(names), default="Saídas", key="cat_tab", label_visibility="collapsed") \
+            or "Saídas"
+        way = names[tab]
+        visual.scope({"Saídas": "Para onde o dinheiro foi. Numa entrada, aparecem como “Reembolso de…” e abatem o gasto.",
+                      "Entradas": "De onde o dinheiro veio. Só aparecem em lançamentos de entrada e contam como renda.",
+                      "Neutras": "Não contam como gasto nem como entrada. O app depende delas, então ficam sempre ativas."}[tab])
+        if way != categorias.NEUTRAL:
+            a, b = st.columns([3, 1.4], vertical_alignment="bottom")
+            k = f"cat_new_{way}_{ss.get('cat_n', 0)}"
+            new = a.text_input(f"Nova categoria de {'saída' if way == categorias.OUT else 'entrada'}", key=k, max_chars=50,
+                               placeholder="ex.: Pets" if way == categorias.OUT else "ex.: Aluguel recebido")
+            if b.button("Criar categoria", type="primary", key="cat_new_ok", icon=":material/add:",
+                        use_container_width=True, disabled=VIEW is not None):
+                try:
+                    with session() as conn:
+                        ss["cat_msg"] = (f"Categoria {categorias.create(conn, new, way)} criada.", True)
+                    ss["cat_n"] = ss.get("cat_n", 0) + 1
+                except categorias.Invalid as e:
+                    ss["cat_msg"] = (str(e), False)
+                st.rerun()
+        with session() as conn:
+            off, used = categorias.cz.disabled_categories(conn), categorias.usage(conn)
+            mine = [c for c in all_categories(conn) if categorias.kind(conn, c) == way]
+            erasable = {c for c in mine if categorias.can_delete(conn, c)}
+        for i, c in enumerate(sorted(mine, key=lambda c: c in off)):  # desativadas no fim, em ordem alfabética
+            if i:
+                st.html('<hr class="pf-sep">')
+            u = used.get(c, {"n": 0, "last": None, "rules": 0})
+            info = " · ".join(x for x in (
+                _plural(u["n"], "lançamento", "lançamentos") if u["n"] else "sem lançamentos",
+                f"último em {date.fromisoformat(u['last'][:10]):%d/%m/%Y}" if u["last"] else "",
+                _plural(u["rules"], "regra sua", "regras suas") if u["rules"] else "") if x)
+            a, b = st.columns([5, 1.5], vertical_alignment="center")
+            a.html(visual.row_html(visual.mark(c, "category"), c, info,
+                                   badge_html=visual.badge("Desativada", "info") if c in off else ""))
+            if c in off:
+                if b.button("Reativar", key=f"cat_on_{c}", use_container_width=True, disabled=VIEW is not None):
+                    with session() as conn:
+                        categorias.enable(conn, c)
+                    ss["cat_msg"] = (f"{c} está disponível de novo.", True)
+                    st.rerun()
+            elif c in erasable:
+                if b.button("Apagar", key=f"cat_del_{c}", use_container_width=True, disabled=VIEW is not None,
+                            help="Criada por você e ainda sem uso."):
+                    with session() as conn:
+                        categorias.delete(conn, c)
+                    ss["cat_msg"] = (f"{c} apagada.", True)
+                    st.rerun()
+            elif categorias.protected(c):
+                if way != categorias.NEUTRAL:
+                    b.caption("Usada pelo app")
+            elif b.button("Desativar", key=f"cat_off_{c}", use_container_width=True, disabled=VIEW is not None):
+                category_off_dialog(c, u["n"], u["rules"])
+
+
+@st.dialog("Ficha", width="large")
+def person_sheet(person_id: int) -> None:
+    """Ficha simples: o nome completo e onde a pessoa aparece."""
+    with session() as conn:
+        p = conn.execute("SELECT id, name FROM people WHERE id=?", (person_id,)).fetchone()
+        if p is None:
+            st.info("Pessoa não encontrada.")
+            return
+        u = pessoas.usage(conn, person_id)
+        rows = conn.execute("SELECT date, category, description, comment, amount FROM transactions WHERE person_id=? "
+                            "ORDER BY date DESC LIMIT 100", (person_id,)).fetchall()
+    visual.hero("Ficha", p["name"])
+    st.html(visual.facts_html([("Recebi em dinheiro", brl(u["received"])), ("Paguei em dinheiro", brl(u["paid"])),
+                               ("Empréstimos e vendas", str(u["loans"]))]))
+    with st.form(f"ps_{person_id}", border=False):
+        new = st.text_input("Nome completo", p["name"])
+        if st.form_submit_button("Salvar nome", icon=":material/check:", disabled=VIEW is not None):
+            try:
+                with session() as conn:
+                    st.session_state["ps_msg"] = (f"Nome salvo: {pessoas.rename(conn, person_id, new)}.", True)
+                st.rerun()
+            except pessoas.Invalid as e:
+                st.error(str(e))
+    if rows:
+        st.markdown("**Lançamentos em dinheiro**")
+        visual.rows([visual.row_html(visual.mark(r["category"], "category", small=True), r["category"],
+                                     " · ".join(x for x in (f"{date.fromisoformat(r['date'][:10]):%d/%m/%Y}",
+                                                            r["description"], r["comment"]) if x),
+                                     brl(abs(r["amount"])), "recebi" if r["amount"] > 0 else "paguei",
+                                     value_class="in" if r["amount"] > 0 else "") for r in rows])
+    if u["loans"]:
+        visual.scope("O detalhe dos empréstimos e vendas fica em Empréstimos e vendas → Ficha por pessoa.")
+    if not u["entries"] and not u["loans"]:
+        if st.button("Apagar ficha", key=f"ps_del_{person_id}", icon=":material/delete:", disabled=VIEW is not None,
+                     help="Só aparece para quem ainda não está em nenhum lançamento, empréstimo ou venda."):
+            with session() as conn:
+                pessoas.delete(conn, person_id)
+            st.session_state["ps_msg"] = (f"Ficha de {p['name']} apagada.", True)
+            st.rerun()
+
+
+def category_names(conn, tx_id: str, cats: list[str]) -> dict[str, str]:
+    """Como cada categoria aparece na lista deste lançamento ("Reembolso de Viagem" quando o dinheiro entrou)."""
+    t = conn.execute("SELECT amount FROM transactions WHERE id=?", (tx_id,)).fetchone()
+    return {c: categorias.label(conn, c, t["amount"] if t else -1) for c in cats}
+
+
 @st.dialog("Lançamento", width="large")
 def tx_dialog(tx_id: str) -> None:
     """Tudo sobre um lançamento e a correção no próprio lugar (categoria, regra e subdivisão)."""
@@ -639,6 +1099,7 @@ def tx_dialog(tx_id: str) -> None:
     with session() as conn:
         t = analytics.transactions(conn)
         cats, tags = correcoes.allowed_categories(conn, tx_id, all_categories(conn)), all_tags(conn)
+        cat_names = category_names(conn, tx_id, cats)
     hit = t[t["id"] == tx_id]
     if hit.empty:
         st.info("Lançamento não encontrado.")
@@ -647,10 +1108,11 @@ def tx_dialog(tx_id: str) -> None:
     title = txt(r.counterparty) or txt(r.description) or "Sem descrição"
     visual.hero(title, brl(abs(r.amount)), f"{r.date:%d/%m/%Y} · " + ("entrada" if r.amount > 0 else "saída"))
     n, tot = txt(r.installment_number), txt(r.total_installments)
-    fields = [("Categoria", r.category + (" · corrigida por você" if txt(r.manual_category) else " · pelas regras")),
+    fields = [("Categoria", r.category + (" · escolhida por você" if r.account_id == CASH_ACCOUNT else " · corrigida por você" if txt(r.manual_category) else " · pelas regras")),
               ("Categoria que veio do banco", txt(r.source_category)),
               ("Descrição", txt(r.description)), ("Quem recebeu ou enviou", txt(r.counterparty)),
               ("Por onde passou", paid_with(r)),
+              ("De onde saiu", cash_origin(t, r)),
               ("Parcela", f"{int(float(n))} de {int(float(tot))}" if n and tot else ""),
               ("Produto", txt(r.product)), ("Subdivisão", txt(r.tag))]
     visual.rows([visual.row_html("", k, "", v) for k, v in fields if v])
@@ -671,7 +1133,8 @@ def tx_dialog(tx_id: str) -> None:
         fix_confirm_body(pend, in_dialog=True)
         return
     with st.form(f"tx_fix_{tx_id}", border=False):
-        new_cat = st.selectbox("Categoria certa", cats, index=cats.index(r.category) if r.category in cats else 0)
+        new_cat = st.selectbox("Categoria certa", cats, index=cats.index(r.category) if r.category in cats else 0,
+                               format_func=cat_names.get)
         scope_ = st.radio("Aplicar em", ["Só este lançamento", "Sempre que aparecer este nome"], horizontal=True)
         name = st.text_input("Nome que identifica (para “sempre”)", rule_name(r),
                              help="Pode encurtar: 'MARIA SILVA' pega todo Pix com esse nome. Acentos e maiúsculas "
@@ -688,13 +1151,15 @@ def tx_dialog(tx_id: str) -> None:
                 st.rerun()
             st.session_state["fix_pending"] = fix_request(r, new_cat, scope_, name, tag)
             st.rerun(scope="fragment")
-    if txt(r.manual_category) and st.button("Voltar à categoria automática", key=f"tx_auto_{tx_id}",
+    if txt(r.manual_category) and r.account_id != CASH_ACCOUNT and st.button("Voltar à categoria automática", key=f"tx_auto_{tx_id}",
                                             icon=":material/undo:", disabled=VIEW is not None,
                                             help="Apaga a sua correção deste lançamento: vale de novo o que as regras "
                                                  "dizem. Pede confirmação."):
         st.session_state["fix_pending"] = fix_request(r, None, "Só este lançamento", "", txt(r.tag) or None)
         st.rerun(scope="fragment")
-    if r.amount < 0 and VIEW is None:
+    if VIEW is None:
+        cash_actions(r)
+    if r.amount < 0 and VIEW is None and r.category != WITHDRAWAL:
         if st.button("Dizer qual produto foi esta compra" if not txt(r.product)
                      else f"Editar o produto ({txt(r.product)})", key=f"tx_prod_{tx_id}",
                      icon=":material/shopping_bag:",
@@ -843,7 +1308,7 @@ def product_form(out: pd.DataFrame) -> None:
     chosen = opts[st.selectbox("Compra", keys, index=idx, key=f"pr_pick_{pre or ''}")]
     with session() as conn:
         cur = produtos.current(conn, chosen.id)
-        cats = [c for c in all_categories(conn) if c not in non_spending()]
+        cats = categorias.available(conn, categorias.OUT)
     n = int(chosen.total_installments) if pd.notna(chosen.total_installments) and chosen.total_installments > 1 else 1
     scope_txt = (f"as {n} parcelas desta compra, inclusive as que o banco ainda não mandou" if n > 1
                  else "este lançamento (compra à vista)")
@@ -1948,6 +2413,12 @@ elif page == "Visão geral":
                                   badge_html=visual.badge(f"{brl(late_total)} em atraso", "late") if late_total > 0.005 else "",
                                   badge_below=True),
                   "Empréstimos e vendas", "vg_go_rec")
+        with session() as conn:
+            cash = dinheiro.balance(conn)
+        if cash["total"]:
+            st.html('<hr class="pf-sep">')
+            today_row(visual.row_html(visual.mark("payments", "icon"), "Dinheiro em mãos",
+                                      cash_sources(cash), brl(cash["total"])), "Gastos", "vg_go_cash")
         for i, c in enumerate(cards):
             st.html('<hr class="pf-sep">')
             used_pct = (f"{100 * c['used'] / c['limit']:.0f}% do limite usado" if c["limit"] and c["used"] is not None
@@ -1971,6 +2442,10 @@ elif page == "Visão geral":
     unsorted = sp[(sp["date"] >= pd.Timestamp(since60)) & sp["category"].isin(UNSORTED)] if not sp.empty else sp
     revisar = len(list((config.BILLS_DIR / "revisar").glob("*.pdf"))) if (config.BILLS_DIR / "revisar").exists() else 0
     pend = []  # (ícone, título, detalhe, função de clique, argumentos)
+    if CASH["total"] or CASH["short"]:
+        pend.append(("local_atm", "Gasto em dinheiro sem dinheiro para cobrir" if CASH["short"] else
+                     f"Falta dar saída a {brl(CASH['total'])} em dinheiro", cash_sources(CASH) or "Confira em Gastos.",
+                     goto_cash, ()))
     if pix_q:
         pend.append(("help", f"{_plural(len(pix_q), 'Pix pode', 'Pix podem')} ser pagamento de quem deve a você",
                      "Confirme ou ignore em Empréstimos e vendas.", goto, ("Empréstimos e vendas",)))
@@ -2099,6 +2574,7 @@ elif page == "Visão geral":
 elif page == "Gastos":
     st.title("Gastos")
     today = date.today()
+    cash_panel()
     sp = analytics.spending(df)
     if sp.empty:
         st.info("Sem transações ainda. Vá em **Sincronizar**.")
@@ -2222,8 +2698,10 @@ elif page == "Gastos":
                  title="{descrição}", value="{valor/mês}", value_sub="por mês", sub=["{categoria}", "{meses} meses", "último em {último}"], icon=("category", "{categoria}"), table="os recorrentes", use_container_width=True, hide_index=True)
 
     with session() as conn:
-        tagged = pd.read_sql("SELECT tag, category, date, amount FROM transactions WHERE tag IS NOT NULL", conn,
-                             parse_dates=["date"])
+        tagged = analytics.transactions(conn)
+    if not tagged.empty:  # do saque conta só o que ainda não teve saída: o resto conta nos gastos feitos com ele
+        tagged["amount"] = tagged["amount"].where(tagged["cash_left"].isna(), -tagged["cash_left"])
+        tagged = tagged[tagged["tag"].notna() & (tagged["amount"].abs() > 0.004)]
     if not tagged.empty:
         st.subheader("Por subdivisão")
         visual.scope("Custo líquido (gastos − reembolsos) de cada subdivisão, em todo o histórico.")
@@ -2254,13 +2732,16 @@ elif page == "Gastos":
             # fora do form para que o nome sugerido acompanhe o lançamento escolhido
             chosen = labels[st.selectbox("Lançamento", list(labels))]
             with session() as conn:
+                if chosen.category in (UNASSIGNED, OLD_WITHDRAWAL):  # nome só de tela: gravado, o lançamento é um Saque
+                    chosen = chosen._replace(category=WITHDRAWAL)
                 all_cat_options = correcoes.allowed_categories(conn, chosen.id, all_categories(conn))
                 tag_options = all_tags(conn)
+                cat_names = category_names(conn, chosen.id, all_cat_options)
             req = None
             with st.form("fix_category"):
                 new_cat = st.selectbox("Categoria certa", all_cat_options,
                                        index=all_cat_options.index(chosen.category)
-                                       if chosen.category in all_cat_options else 0)
+                                       if chosen.category in all_cat_options else 0, format_func=cat_names.get)
                 scope = st.radio("Aplicar em", ["Só este lançamento", "Sempre que aparecer este nome"], horizontal=True)
                 name = st.text_input("Nome que identifica (para 'sempre')",
                                      rule_name(chosen), key=f"rule_name_{chosen.id}",
@@ -2285,6 +2766,8 @@ elif page == "Gastos":
 
     corrections_history()
 
+    st.button("Criar ou desativar categorias", icon=":material/label:", on_click=goto, args=("Configurações",),
+              key="gs_go_cats", help="Abre Configurações, na parte Categorias.")
     st.button("Dizer qual produto foi uma compra", icon=":material/shopping_bag:", on_click=goto, args=("Produtos",),
               help="Os produtos agora têm tela própria: total, parcelas, forma de pagamento e local de cada compra.")
     with session() as conn:  # vínculos por "loja + valor" que sobraram: os das compras parceladas emprestadas
@@ -2432,6 +2915,7 @@ elif page == "Produtos":
 elif page == "Entradas":
     st.title("Entradas")
     today = date.today()
+    cash_in_panel()
     inc = analytics.income(df)
     if inc.empty:
         st.info("Nenhuma entrada registrada ainda.")
@@ -2571,7 +3055,7 @@ elif page == "Entradas":
         st.caption("Para uma entrada que se repete (ex.: alguém pagando um produto seu em parcelas). Cria a venda em "
                    "**Empréstimos e vendas**, dá baixa nos Pix já recebidos desse nome com o mesmo valor e deixa as "
                    "parcelas restantes como a receber, com data.")
-        pickable = show[show["category"] != "Venda recebida"].sort_values("date", ascending=False).head(300)
+        pickable = show[(show["category"] != "Venda recebida") & (show["account_id"] != CASH_ACCOUNT)].sort_values("date", ascending=False).head(300)
         if pickable.empty:
             st.info("Nenhuma entrada disponível no filtro atual.")
         else:
@@ -2584,7 +3068,9 @@ elif page == "Entradas":
             k = tx.id
             a, b = st.columns(2)
             isv_item = a.text_input("O que foi vendido", key=f"isv_item_{k}", placeholder="ex.: Projetor LG HU70LA")
-            isv_person = b.text_input("Comprador", who, key=f"isv_person_{k}")
+            st.session_state.setdefault(f"isv_person_{k}", who or None)
+            with b:
+                isv_who = person_picker("Comprador", f"isv_person_{k}")
             a, b, c = st.columns(3)
             isv_n = a.number_input("Nº total de parcelas", min_value=1, step=1, value=10, key=f"isv_n_{k}")
             isv_amt = b.number_input("Valor da parcela (R$)", min_value=0.0, step=10.0, value=float(tx.amount), key=f"isv_amt_{k}")
@@ -2596,13 +3082,54 @@ elif page == "Entradas":
             st.info(f"{len(got)} Pix igual(is) já recebido(s) serão baixados · faltam **{max(0, int(isv_n) - len(got))}** "
                     f"parcela(s) de **{brl(isv_amt)}** · última em **{end:%m/%Y}** · total da venda {brl(isv_amt * isv_n)}.".replace("$", "\\$"))
             if st.button("Criar venda", type="primary", key=f"isv_save_{k}",
-                         disabled=not isv_item.strip() or not isv_person.strip() or isv_amt <= 0):
+                         disabled=not isv_item.strip() or not isv_who or isv_amt <= 0 or VIEW is not None):
                 with session() as conn:
+                    _, isv_person = save_person(conn, isv_who)
                     _, n_paid = analytics.register_sale_from_income(conn, tx.id, isv_item, int(isv_n), isv_amt, isv_first,
-                                                                    isv_person.strip(), isv_pix.strip())
+                                                                    isv_person, isv_pix.strip())
                 st.session_state["inc_msg"] = (f"Venda **{isv_item.strip()}** criada: {n_paid} parcela(s) já baixada(s), "
                                                f"termina em {end:%m/%Y}. Veja em Empréstimos e vendas.")
                 st.rerun()
+
+# ------------------------------------------------------------------ Pessoas
+elif page == "Pessoas":
+    st.title("Pessoas")
+    visual.scope("Uma ficha só para cada pessoa, usada em entradas e gastos em dinheiro, vendas e empréstimos.")
+    if msg := st.session_state.pop("ps_msg", None):
+        (st.success if msg[1] else st.error)(msg[0])
+    with st.container(border=True, key="ps_new"):
+        k = f"ps_name_{st.session_state.get('ps_n', 0)}"
+        who = person_picker("Cadastrar pessoa", k)
+        if who and who["id"] and not who["rename"]:
+            visual.scope(f"{who['name']} já está na ficha.")
+        elif st.button("Completar o nome" if who and who["rename"] else "Salvar na ficha", type="primary", key="ps_add",
+                       icon=":material/person_add:", disabled=not who or VIEW is not None):
+            try:
+                with session() as conn:
+                    _, name = save_person(conn, who)
+                st.session_state["ps_msg"] = (f"{name} está na ficha.", True)
+                st.session_state["ps_n"] = st.session_state.get("ps_n", 0) + 1
+            except pessoas.Invalid as e:
+                st.session_state["ps_msg"] = (str(e), False)
+            st.rerun()
+    with session() as conn:
+        listed = [(p, pessoas.usage(conn, p["id"])) for p in pessoas.everyone(conn)]
+    if not listed:
+        st.info("Ninguém cadastrado ainda.")
+    else:
+        with st.container(border=True, key="ps_list"):
+            for i, (p, u) in enumerate(listed):
+                if i:
+                    st.html('<hr class="pf-sep">')
+                sub_ = " · ".join(x for x in (
+                    f"recebi {brl(u['received'])} em dinheiro" if u["received"] else "",
+                    f"paguei {brl(u['paid'])} em dinheiro" if u["paid"] else "",
+                    _plural(u["loans"], "empréstimo ou venda", "empréstimos e vendas") if u["loans"] else "") if x)
+                a_, b_ = st.columns([12, 1], vertical_alignment="center")
+                a_.html(visual.row_html(visual.mark("person", "icon"), p["name"], sub_ or "ainda sem movimento"))
+                if b_.button("", icon=":material/chevron_right:", key=f"ps_go_{p['id']}", type="tertiary",
+                             help="Abrir a ficha"):
+                    person_sheet(p["id"])
 
 # ------------------------------------------------------------------ Cartão
 elif page == "Cartão":
@@ -3065,7 +3592,7 @@ e use o resultado como novo `PV` até a próxima data. A tabela *Memória de cá
         """Novo empréstimo: começa pela saída do dinheiro (Pix/TED da conta ou compra no cartão), que dá o valor e a data."""
         ss = st.session_state
         with session() as conn:
-            people = [r["name"] for r in conn.execute("SELECT name FROM people ORDER BY name COLLATE NOCASE")]
+            pix_names = {r["name"]: r["match_name"] or "" for r in conn.execute("SELECT name, match_name FROM people")}
             linked = [r[0] for r in conn.execute("SELECT transaction_id FROM loans WHERE transaction_id IS NOT NULL")]
         outs = analytics.loan_outflows(df, linked)
         if (pre := ss.pop("ln_pre_tx", None)) is not None:  # veio de "corrigir categoria → Empréstimo concedido"
@@ -3078,8 +3605,6 @@ e use o resultado como novo `PV` até a próxima data. A tabela *Memória de cá
                 ss["ln_pre_id"] = hit["id"]
         if msg := ss.pop("emp_info", None):
             st.info(msg, icon=":material/info:")
-        if "ln_pending_person" in ss:
-            ss["ln_person"] = ss.pop("ln_pending_person")
         ss.setdefault("ln_how", "Em parcelas com data")
         ss.setdefault("ln_n", 1)
         with st.container(border=True, key="ln_box"):
@@ -3100,14 +3625,14 @@ e use o resultado como novo `PV` até a próxima data. A tabela *Memória de cá
                 for o in outs:
                     if o["kind"] != kind:
                         continue
-                    who = f" · {o['counterparty']}" if o.get("counterparty") else ""
+                    to = f" · {o['counterparty']}" if o.get("counterparty") else ""
                     if o["installments"] > 1:
                         val = (f"{o['installments']}x de {brl(o['parcel'])}" if len(o["parcels"]) == 1
                                else f"{o['installments']} parcelas") + f" = {brl(o['amount'])}"
                     else:
                         val = brl(o["amount"])
                     tail = f" · cartão final {o['card_tail']}" if o.get("card_tail") else ""
-                    opts[f"{o['date']:%d/%m/%Y} · {o['description']}{who} · {val}{tail}"] = o
+                    opts[f"{o['date']:%d/%m/%Y} · {o['description']}{to} · {val}{tail}"] = o
                 if (pre_id := ss.pop("ln_pre_id", None)) is not None:
                     ss[f"ln_out_{kind}"] = next((lbl for lbl, o in opts.items() if o["id"] == pre_id), None)
                 out_lbl = st.selectbox("Saída", list(opts), index=None, key=f"ln_out_{kind}",
@@ -3128,28 +3653,12 @@ e use o resultado como novo `PV` até a próxima data. A tabela *Memória de cá
                                  + (f" ({out['installments']} parcelas no cartão)" if out["installments"] > 1 else "")
                                  + ".")
                 visual.step(2, "Para quem")
-                a, b = st.columns([3, 1.4], vertical_alignment="bottom")
-                person = a.selectbox("Pessoa", people, index=None, placeholder="Escolha uma pessoa já cadastrada",
-                                     key="ln_person") or ""
-                with b.popover("Nova pessoa", icon=":material/person_add:", use_container_width=True):
-                    name = st.text_input("Nome da pessoa", key="ln_np_name")
-                    pix = st.text_input("Nome como aparece no Pix dela (opcional)", key="ln_np_pix",
-                                        help="Só preencha se ela costuma pagar só por Pix e nunca manda Pix por outros "
-                                             "motivos. Em branco = nenhum Pix é casado sozinho.")
-                    if st.button("Salvar pessoa", type="primary", key="ln_np_save", disabled=VIEW is not None):
-                        name = (name or "").strip()
-                        if name:
-                            with session() as conn:
-                                conn.execute("INSERT OR IGNORE INTO people(name) VALUES (?)", (name,))
-                                if (pix or "").strip():
-                                    conn.execute("UPDATE people SET match_name=? WHERE name=?", (pix.strip(), name))
-                            ss["ln_pending_person"] = name
-                            ss["sv_pending_person"] = name
-                            for k in ("ln_np_name", "ln_np_pix"):
-                                ss.pop(k, None)
-                            st.rerun()
-                        else:
-                            st.error("Informe o nome.")
+                who = person_picker("Pessoa", "ln_person")
+                person = who["name"] if who else ""
+                ln_pix = st.text_input("Nome como aparece no Pix dela (opcional)", value=pix_names.get(person, ""),
+                                       key=f"ln_pix_{person}",
+                                       help="Só preencha se ela costuma pagar só por Pix e nunca manda Pix por outros "
+                                            "motivos. Em branco = nenhum Pix é casado sozinho.")
                 visual.step(3, "Juros")
                 rate, period, comp = rate_inputs("ln", "simples")
                 visual.step(4, "Devolução")
@@ -3207,7 +3716,9 @@ e use o resultado como novo `PV` até a próxima data. A tabela *Memória de cá
                     before = conn.execute("SELECT category, manual_category FROM transactions WHERE id=?",
                                           (out["id"],)).fetchone()
                     last_link = conn.execute("SELECT COALESCE(MAX(id), 0) FROM product_links").fetchone()[0]
-                    conn.execute("INSERT OR IGNORE INTO people(name) VALUES (?)", (person,))
+                    _, person = save_person(conn, who)
+                    if ln_pix.strip():
+                        conn.execute("UPDATE people SET match_name=? WHERE name=?", (ln_pix.strip(), person))
                     cur = conn.execute(
                         "INSERT INTO loans(person, match_name, date, principal, note, transaction_id, rate, rate_period, "
                         "compounding) VALUES (?,?,?,?,?,?,?,?,?)",
@@ -3255,7 +3766,6 @@ e use o resultado como novo `PV` até a próxima data. A tabela *Memória de cá
             sched = analytics.loan_schedule_open(conn, asof)
             pays = pd.read_sql("SELECT p.*, l.person FROM loan_payments p JOIN loans l ON l.id=p.loan_id "
                                "ORDER BY p.date DESC", conn)
-            people = [r["name"] for r in conn.execute("SELECT name FROM people ORDER BY name COLLATE NOCASE")]
         all_open = loans[loans["closed"] == 0] if not loans.empty else loans
         rec_total = loans["remaining"].sum() if not loans.empty else 0
         late_total = float(all_open["overdue"].sum()) if not all_open.empty else 0.0
@@ -3651,19 +4161,14 @@ e use o resultado como novo `PV` até a próxima data. A tabela *Memória de cá
         with st.expander("Nova venda de produto ou serviço", icon=":material/add_circle:"):
             st.caption("Venda parcelada (ex.: 5x no Pix). As parcelas entram como **previsão de entrada** em 'Quando vou receber' "
                        "e na Previsão. Quando a pessoa fizer o Pix com o **valor de uma parcela**, ela é baixada sozinha.")
-            if "sv_pending_person" in st.session_state:
-                st.session_state["sv_person"] = st.session_state.pop("sv_pending_person")
             with session() as conn:
                 pix_names = {r["name"]: r["match_name"] or "" for r in conn.execute("SELECT name, match_name FROM people")}
             st.session_state.setdefault("sv_n", 1)
             form_, resumo_ = st.columns([3, 2], gap="large")
             with form_:
                 visual.step(1, "Quem comprou e o quê")
-                a, b = st.columns([3, 1.4], vertical_alignment="bottom")
-                sv_person = a.selectbox("Comprador", people, index=None, placeholder="Escolha uma pessoa já cadastrada",
-                                        key="sv_person") or ""
-                if b.button("Nova pessoa", key="sv_newbtn", icon=":material/person_add:", use_container_width=True):
-                    new_person_dialog()
+                sv_who = person_picker("Comprador", "sv_person")
+                sv_person = sv_who["name"] if sv_who else ""
                 a, b = st.columns(2)
                 sv_item = a.text_input("O que foi vendido", key="sv_item", placeholder="ex.: Notebook usado, aula particular")
                 sv_total = b.number_input("Valor total da venda (R$)", min_value=0.0, step=50.0, key="sv_total")
@@ -3698,7 +4203,7 @@ e use o resultado como novo `PV` até a próxima data. A tabela *Memória de cá
             missing_hint(missing)
             if st.button("Registrar venda", type="primary", key="sv_save", disabled=bool(missing) or VIEW is not None):
                 with session() as conn:
-                    conn.execute("INSERT OR IGNORE INTO people(name) VALUES (?)", (sv_person,))
+                    _, sv_person = save_person(conn, sv_who)
                     if sv_pix.strip():
                         conn.execute("UPDATE people SET match_name=? WHERE name=?", (sv_pix.strip(), sv_person))
                     cur = conn.execute(
@@ -4116,6 +4621,8 @@ elif page == "Configurações":
         theme = settings.get(conn, "theme")
         hours = backup.interval_h(conn)
         due = backup.next_due(conn)
+
+    categories_panel()
 
     st.subheader("Aparência")
     new_theme = st.radio("Tema", list(settings.THEMES), index=list(settings.THEMES).index(theme),

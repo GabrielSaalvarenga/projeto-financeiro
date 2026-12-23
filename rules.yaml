@@ -10,6 +10,7 @@ nao_gasto:
   - Empréstimo concedido
   - Empréstimo recebido
   - Pix no crédito (duplicado)   # a linha da fatura repete o Pix que já saiu na conta
+  - Saque                        # dinheiro vivo: o gasto são as partes do saque (o que falta conta como "Saque sem destino")
   - Compra cancelada             # compra desfeita e estornada (marcada na tela Produtos)
 
 # Contas cujo movimento é só dinheiro seu circulando entre contas/investimentos (pela instituição).
@@ -25,6 +26,10 @@ por_banco:
 regras:
   # Pix pago no crédito aparece 2x: na conta (Pix enviado) e na fatura (PIX CRED A VISTA). Conta só o da conta.
   - {match: "^pix cred a vista", categoria: "Pix no crédito (duplicado)"}
+  # Saque em dinheiro (só saída). Tarifa, IOF e juros de saque continuam sendo gasto; Pix enviado a alguém, também.
+  # Saque devolvido pelo banco: o dinheiro voltou para a conta, não é renda.
+  - {match: "^(?!.*\\b(tarifas?|taxas?|tar)\\b)(?=.*\\b(estorno|devolu[cç][aã]o)\\b).*\\bsaques?\\b", categoria: Transferência interna}
+  - {match: "^(?!.*\\b(tarifas?|taxas?|tar|iof|juros|encargos?|multas?|estorno|compra|pix enviado|pix recebido)\\b).*(\\bsaques?(\\b|\\d)|\\bsaq\\b|banco ?24 ?h|retirada (em|de) (dinheiro|esp[eé]cie))", categoria: Saque}
   - {match: "pagamento.*fatura|pgto fatura|fatura cart|pagto debito automatico|pagamento on ?line", categoria: Pagamento de fatura}
   - {match: "salario|salário|folha|proventos|pagto salario", categoria: Salário}
   - {match: "cemig", categoria: Energia (Cemig)}
@@ -46,6 +51,8 @@ regras:
 pluggy:
   Salary: Salário
   Credit card payment: Pagamento de fatura
+  Transfer - Cash: Saque                 # só saída; dinheiro que entra não é saque
+  Same person transfer - Cash: Saque
   Same person transfer: Transferência interna
   Investments: Investimento
   Groceries: Mercado

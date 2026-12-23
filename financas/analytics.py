@@ -7,6 +7,8 @@ from datetime import date
 
 import pandas as pd
 
+from . import categorize as cz
+from . import dinheiro
 from . import loans as loans_mod
 from .categorize import non_spending
 
@@ -44,31 +46,56 @@ def transactions(conn) -> pd.DataFrame:
     df["card_tail"] = df["card_tail"].map(_tail4)
     df["month"] = df["date"].dt.strftime("%Y-%m")
     df["is_flow"] = ~df["category"].isin(non_spending())
+    df["is_income"] = df["category"].isin(cz.income_categories(conn))
+    # saque: quanto ainda não teve saída (NaN = não é saque); cash_old = anterior à data de início, conta como gasto comum
+    # cash_from: de onde saiu um gasto em dinheiro; ele é de quem fez o saque
+    cash = dinheiro.allocate(conn)
+    by_id = {w["id"]: w for w in cash["withdrawals"]}
+    df["cash_left"] = df["id"].map({k: w["left"] / 100 for k, w in by_id.items()}).astype(float)
+    df["cash_old"] = df["id"].isin([k for k, w in by_id.items() if w["old"]])
+    df["cash_from"] = df["id"].map(cash["origin"])
+    if cash["origin"]:
+        owner = df.set_index("id")["owner"]
+        first = {k: next((wid for wid, _ in v if wid), None) for k, v in cash["origin"].items()}
+        hit = df["id"].map(first).notna()
+        df.loc[hit, "owner"] = df.loc[hit, "id"].map(first).map(owner)
     return df
 
 
 # Só estas categorias contam como renda. Dinheiro que entra em qualquer outra categoria de fluxo
 # (ex.: amigo devolvendo a parte da viagem, cashback, estorno) é REEMBOLSO e abate o gasto daquela categoria.
-INCOME_CATEGORIES = {"Salário", "Mesada / ajuda de custos", "Outras entradas", "Pix recebido", "Venda recebida"}
+INCOME_CATEGORIES = cz.INCOME_CATEGORIES
+
+
+def _is_income_category(df: pd.DataFrame) -> pd.Series:
+    """Inclui as categorias de entrada criadas pelo dono (coluna que `transactions` preenche)."""
+    return df["is_income"] if "is_income" in df else df["category"].isin(INCOME_CATEGORIES)
 
 
 def _is_refund(df: pd.DataFrame) -> pd.Series:
-    return (df["amount"] > 0) & df["is_flow"] & ~df["category"].isin(INCOME_CATEGORIES)
+    return (df["amount"] > 0) & df["is_flow"] & ~_is_income_category(df)
 
 
 def spending(df: pd.DataFrame) -> pd.DataFrame:
-    """Gastos reais (exclui faturas, transferências internas, investimentos). value > 0 = gasto, < 0 = reembolso."""
+    """Gastos reais (exclui faturas, transferências internas, investimentos). value > 0 = gasto, < 0 = reembolso.
+    Saque entra só pelo que ainda não tem destino, como "Saque sem destino"
+    (ou "Saque antigo", se é de antes da data de início do controle)."""
     if df.empty:
         return df
-    out = df[((df["amount"] < 0) & df["is_flow"]) | _is_refund(df)].copy()
+    pending = df["cash_left"] > 0.004 if "cash_left" in df else pd.Series(False, index=df.index)
+    out = df[((df["amount"] < 0) & df["is_flow"]) | _is_refund(df) | pending].copy()
     out["value"] = -out["amount"]
+    hit = pending[out.index]
+    if hit.any():  # do saque conta só o que falta explicar; o resto já conta nas partes
+        out.loc[hit, "value"] = out.loc[hit, "cash_left"]
+        out.loc[hit, "category"] = [cz.OLD_WITHDRAWAL if o else cz.UNASSIGNED for o in out.loc[hit, "cash_old"]]
     return out
 
 
 def income(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
         return df
-    return df[(df["amount"] > 0) & df["is_flow"] & df["category"].isin(INCOME_CATEGORIES)].copy()
+    return df[(df["amount"] > 0) & df["is_flow"] & _is_income_category(df)].copy()
 
 
 def recurring(df: pd.DataFrame, lookback: int = 4, min_hits: int = 3) -> pd.DataFrame:
@@ -187,7 +214,7 @@ def match_sale_payments(conn) -> int:
             continue
         cands = conn.execute(
             """SELECT id, date, amount, description, counterparty FROM transactions
-               WHERE amount > 0 AND date >= ? AND id NOT IN (SELECT transaction_id FROM loan_payments
+               WHERE amount > 0 AND date >= ? AND COALESCE(account_id,'') <> 'dinheiro' AND id NOT IN (SELECT transaction_id FROM loan_payments
                WHERE transaction_id IS NOT NULL) ORDER BY date""", (sale["date"],)).fetchall()
         for t in cands:
             if key not in _norm(f"{t['counterparty']} {t['description']}"):
@@ -282,7 +309,7 @@ def match_loan_payments(conn) -> int:
             continue
         cands = conn.execute(
             """SELECT id, date, amount, description, counterparty FROM transactions
-               WHERE amount > 0 AND date >= ? AND id NOT IN (SELECT transaction_id FROM loan_payments
+               WHERE amount > 0 AND date >= ? AND COALESCE(account_id,'') <> 'dinheiro' AND id NOT IN (SELECT transaction_id FROM loan_payments
                WHERE transaction_id IS NOT NULL) ORDER BY date""", (ref["date"],)).fetchall()
         for t in cands:
             if any(k in _norm(f"{t['counterparty']} {t['description']}") for k in keys):
@@ -449,7 +476,7 @@ def loan_pix_queue(conn, today: date | None = None) -> list[dict]:
         since = str(mine["date"].min())[:10]
         cands = conn.execute(
             """SELECT id, date, amount, description, counterparty FROM transactions
-               WHERE amount > 0 AND date >= ? AND id NOT IN (SELECT transaction_id FROM loan_payments
+               WHERE amount > 0 AND date >= ? AND COALESCE(account_id,'') <> 'dinheiro' AND id NOT IN (SELECT transaction_id FROM loan_payments
                WHERE transaction_id IS NOT NULL) ORDER BY date DESC""", (since,)).fetchall()
         targets = [{"id": int(r.id), "kind": r.kind, "remaining": float(r.remaining),
                     "label": (f"Venda: {r.item or 'sem descrição'}" if r.kind == "venda" else
