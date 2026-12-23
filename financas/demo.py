@@ -11,7 +11,7 @@ from datetime import date
 
 import pandas as pd
 
-from . import analytics
+from . import analytics, produtos
 from .categorize import recategorize
 from .db import session
 
@@ -233,11 +233,12 @@ def seed() -> None:
         conn.execute("INSERT INTO other_income(name, amount, day, category, active) VALUES "
                      "('Aluguel de vaga de garagem', 250, 10, 'Outras entradas', 1)")
         conn.execute("INSERT INTO user_rules(pattern, category) VALUES ('padaria dona maria','Alimentação fora')")
-        conn.execute("INSERT INTO product_links(product, pattern, amount, category) VALUES "
-                     "('Geladeira Frost Free','magalu geladeira',389.90,'Compra de produtos')")
-        conn.execute("INSERT INTO product_links(product, pattern, amount, category) VALUES "
-                     "('Fone Bluetooth','amazon fone bluetooth',149.90,'Compra de produtos')")
         conn.execute("INSERT INTO sync_log(source, ok, message) VALUES ('demo', 1, 'Dados fictícios gerados para demonstração')")
 
         recategorize(conn)
+        for desc, product, store in (("MAGALU GELADEIRA", "Geladeira Frost Free", "Magalu"),
+                                     ("AMAZON FONE BLUETOOTH", "Fone Bluetooth", "Amazon")):
+            first = conn.execute("SELECT id FROM transactions WHERE description=? ORDER BY date LIMIT 1", (desc,)).fetchone()
+            if first:
+                produtos.link(conn, first[0], product, store, "Online")
         analytics.match_loan_payments(conn)

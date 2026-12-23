@@ -128,6 +128,13 @@ def restore(conn, rows: list[dict]) -> None:
 
 # ------------------------------------------------------------------ a tabela da tela Produtos
 
+def _no_purchases(cols: list[str]) -> pd.DataFrame:
+    """Tabela vazia com os tipos certos: sem isto, a tela Produtos quebrava para quem ainda não vinculou nenhuma compra
+    (coluna vazia sem tipo de data não aceita `.dt`)."""
+    num = dict.fromkeys(("total", "paid_value", "remaining", "parcel"), "float64")
+    return pd.DataFrame(columns=cols).astype({"bought": "datetime64[ns]", "cancelled": bool, **num})
+
+
 def purchases(conn, today: date | None = None) -> pd.DataFrame:
     """Uma linha por compra vinculada, com total, parcelas pagas e o que falta.
 
@@ -137,7 +144,7 @@ def purchases(conn, today: date | None = None) -> pd.DataFrame:
     cols = ["link_id", "product", "store", "channel", "cancelled", "bought", "total", "installments", "paid_n",
             "paid_value", "remaining", "parcel", "first_tx", "rows"]
     if not ready(conn):
-        return pd.DataFrame(columns=cols)
+        return _no_purchases(cols)
     tx = pd.read_sql(
         "SELECT l.id AS link_id, l.product, l.store, l.channel, l.cancelled, t.id, t.date, t.amount, t.description, "
         "t.counterparty, t.payment_method, t.installment_number, t.total_installments, t.category, "
@@ -147,7 +154,7 @@ def purchases(conn, today: date | None = None) -> pd.DataFrame:
         "FROM product_links l JOIN transactions t ON t.product_link_id = l.id "
         "LEFT JOIN accounts a ON a.id = t.account_id WHERE l.purchase_key IS NOT NULL", conn, parse_dates=["date"])
     if tx.empty:
-        return pd.DataFrame(columns=cols)
+        return _no_purchases(cols)
     tx["value"] = -tx["amount"]
     tx["card_tail"] = tx["card_tail"].map(lambda v: "".join(ch for ch in str(v or "") if ch.isdigit())[-4:])
     ts_today = pd.Timestamp(today)
