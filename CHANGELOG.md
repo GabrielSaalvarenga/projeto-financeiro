@@ -3,6 +3,10 @@
 Versões no formato **grande.melhoria.correção** (ex.: 1.2.3): correção de erro sobe o último número,
 funcionalidade nova sobe o do meio, mudança grande sobe o primeiro.
 
+## 0.14.1 — tela Produtos abre em instalação nova
+- Corrigido: a tela **Produtos** não abria para quem ainda não tinha ligado nenhuma compra a um produto (toda instalação nova).
+- Dados de demonstração: as compras de exemplo agora aparecem na tela Produtos.
+
 ## 0.14.0 — tela Produtos: cada compra com total, parcelas, pagamento e local
 - **Tela nova "Produtos"** (Dia a dia): uma linha por compra, com todas as parcelas juntas: produto, loja, tipo de local (**Online**, **Loja física** ou **Particular**), data da compra, forma de pagamento, **valor total** (parcela × nº de parcelas, mesmo as que o banco ainda não mandou), quantas parcelas já foram pagas e **quanto falta**. No topo: **Comprei** no ano (valor cheio das compras feitas no ano), **Paguei** no ano (parcelas que caíram no ano) e **Ainda falta pagar**. A seta de cada compra abre as parcelas.
 - **Forma de pagamento** agora diz o meio e o banco: "Crédito Inter · final 1234", "Pix · Inter", "Débito · Wise". O nome do cartão ("GOLD") saiu. Em Produtos → **Apelidos dos cartões** dá para dar um nome a cada final (o Inter cria um cartão virtual por loja).

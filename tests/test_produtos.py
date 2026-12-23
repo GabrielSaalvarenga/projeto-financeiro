@@ -128,3 +128,11 @@ def test_card_names(conn):
     assert produtos.card_names(conn) == {"1234": "virtual Mercado Livre"}
     produtos.set_card_name(conn, "1234", "")
     assert produtos.card_names(conn) == {}
+
+
+def test_screen_opens_without_any_linked_purchase(tmp_path):
+    """Instalação nova: sem compra vinculada, os cálculos da tela não podem quebrar (tabela vazia com tipos certos)."""
+    with db.session(tmp_path / "vazio.db") as c:
+        p = produtos.purchases(c, date(2026, 12, 20))
+    assert p[p["bought"].dt.year == 2026].empty and p[~p["cancelled"].astype(bool)]["total"].sum() == 0
+    assert produtos.paid_in_year(p, 2026, date(2026, 12, 20)) == 0
