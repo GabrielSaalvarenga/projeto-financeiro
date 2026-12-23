@@ -19,6 +19,19 @@ import yaml
 from .config import RULES_FILE
 
 
+WITHDRAWAL = "Saque"               # dinheiro tirado da conta: não é gasto; o gasto são as partes dele (dinheiro.py)
+UNASSIGNED = "Saque sem destino"   # só aparece nas telas: o que falta explicar de um saque (nunca é gravada)
+OLD_WITHDRAWAL = "Saque antigo"    # só nas telas: saque anterior à data de início do controle, conta como gasto comum
+CASH_ACCOUNT = "dinheiro"          # conta dos lançamentos em dinheiro físico
+# sempre à mão, mesmo numa instalação nova em que nenhum lançamento caiu nelas ainda
+PERSON_PAYMENT = "Pagamento a pessoa"  # paguei alguém por algo genérico: é gasto (não confundir com Transferência interna)
+BASE_CATEGORIES = {PERSON_PAYMENT, "Moradia", "Lazer", "Educação", "Viagem", "Presentes e doações"}
+
+
+# só estas (e as de entrada criadas pelo dono) contam como renda; ver analytics.income
+INCOME_CATEGORIES = {"Salário", "Mesada / ajuda de custos", "Outras entradas", "Pix recebido", "Venda recebida"}
+
+
 def normalize(s: str | None) -> str:
     """Sem acento, minúsculo, só letras/números separados por um espaço."""
     s = unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode().lower()
@@ -41,11 +54,20 @@ def all_categories(conn=None) -> list[str]:
     rules = load_rules()
     cats = {c for _, c in rules["_compiled"]} | set(rules.get("pluggy", {}).values()) | set(rules.get("nao_gasto", []))
     cats |= set((rules.get("por_banco") or {}).values())
-    cats |= {"Pix enviado", "Pix recebido", "Outros", "Outras entradas"}
+    cats |= {"Pix enviado", "Pix recebido", "Outros"} | BASE_CATEGORIES | INCOME_CATEGORIES
     if conn is not None:
         cats |= {r[0] for r in conn.execute("SELECT DISTINCT category FROM transactions WHERE category IS NOT NULL")}
         cats |= {r[0] for r in conn.execute("SELECT category FROM user_rules")}
-    return sorted(cats)
+        cats |= {r[0] for r in conn.execute("SELECT name FROM categories")}
+    return sorted(cats, key=normalize)
+
+
+def income_categories(conn) -> set[str]:
+    return INCOME_CATEGORIES | {r[0] for r in conn.execute("SELECT name FROM categories WHERE kind='entrada'")}
+
+
+def disabled_categories(conn) -> set[str]:
+    return {r[0] for r in conn.execute("SELECT name FROM categories WHERE active=0")}
 
 
 def user_rules(conn) -> list[tuple[str, str]]:
@@ -55,21 +77,32 @@ def user_rules(conn) -> list[tuple[str, str]]:
 
 
 def categorize(description: str | None, counterparty: str | None, source_category: str | None, amount: float,
-               custom: list[tuple[str, str]] | None = None, counterparty_ispb: str | None = None) -> str:
+               custom: list[tuple[str, str]] | None = None, counterparty_ispb: str | None = None,
+               operation: str | None = None) -> str:
+    """`operation`: tipo da operação informado pelo banco no Open Finance (`operationType`); SAQUE é um saque.
+    Só uma saída pode ser saque: o estorno de um saque é uma entrada comum."""
     rules = load_rules()
     text = f"{description or ''} {counterparty or ''}"
     norm = f" {normalize(text)} "
     for pattern, cat in custom or []:
-        if f" {pattern} " in norm:
+        if f" {pattern} " in norm and not (cat == WITHDRAWAL and amount >= 0):
             return cat
+    if operation == "SAQUE" and amount < 0:
+        return WITHDRAWAL
     by_bank = {str(k): v for k, v in (rules.get("por_banco") or {}).items()}
     if counterparty_ispb and counterparty_ispb in by_bank:
         return by_bank[counterparty_ispb]
     for rx, cat in rules["_compiled"]:
-        if rx.search(text):
+        if rx.search(text) and not (cat == WITHDRAWAL and amount >= 0):
             return cat
-    if source_category and source_category in rules.get("pluggy", {}):
-        return rules["pluggy"][source_category]
+    by_source = rules.get("pluggy", {}).get(source_category) if source_category else None
+    if by_source and not (by_source == WITHDRAWAL and amount >= 0):
+        return by_source
+    return no_rule(text, amount)
+
+
+def no_rule(text: str, amount: float) -> str:
+    """Categoria de quem não caiu em nenhuma regra."""
     if amount > 0:
         return "Pix recebido" if "pix" in text.lower() else "Outras entradas"
     return "Pix enviado" if "pix" in text.lower() else "Outros"
@@ -82,16 +115,32 @@ def recategorize(conn, only_missing: bool = False) -> int:
     for a in conn.execute("SELECT id, institution FROM accounts"):
         conn.execute("UPDATE accounts SET force_category=? WHERE id=?",
                      ("Investimento" if (a["institution"] or "").lower() in inv_inst else None, a["id"]))
-    sql = ("SELECT t.id, t.description, t.counterparty, t.source_category, t.amount, t.manual_category, "
-           "t.counterparty_ispb, a.force_category FROM transactions t LEFT JOIN accounts a ON a.id=t.account_id")
+    sql = ("SELECT t.id, t.category, t.description, t.counterparty, t.source_category, t.amount, t.manual_category, "
+           "t.counterparty_ispb, t.account_id, a.force_category, "
+           "CASE WHEN json_valid(t.raw) THEN json_extract(t.raw, '$.operationType') END AS operation "
+           "FROM transactions t LEFT JOIN accounts a ON a.id=t.account_id")
     if only_missing:
         sql += " WHERE t.category IS NULL"
     rows = conn.execute(sql).fetchall()
+    # categoria desativada: as regras só a mantêm em quem já estava no app naquele momento
+    keep = {c: {k[0] for k in conn.execute("SELECT tx_id FROM category_keep WHERE category=?", (c,))}
+            for c in disabled_categories(conn)}
+    lost = []
     for r in rows:
         cat = r["manual_category"] or r["force_category"] or categorize(r["description"], r["counterparty"], r["source_category"],
-                                                 r["amount"], custom, r["counterparty_ispb"])
+                                                 r["amount"], custom, r["counterparty_ispb"], r["operation"])
+        if cat == WITHDRAWAL and r["account_id"] == CASH_ACCOUNT:  # gasto em dinheiro nunca é, ele mesmo, um saque
+            cat = "Outros"
+        if cat in keep and not r["manual_category"] and r["id"] not in keep[cat]:
+            cat = no_rule(f"{r['description'] or ''} {r['counterparty'] or ''}", r["amount"])
+        if r["category"] == WITHDRAWAL and cat != WITHDRAWAL:
+            lost.append((WITHDRAWAL, r["id"]))
         conn.execute("UPDATE transactions SET category=? WHERE id=?", (cat, r["id"]))
     apply_product_links(conn)
+    if lost:  # saque cujo dinheiro já foi gasto continua saque, seja qual for a regra: senão contaria em dobro
+        from . import dinheiro  # aqui para não criar import circular
+        if dinheiro.balance(conn)["short"]:
+            conn.executemany("UPDATE transactions SET category=? WHERE id=?", lost)
     return len(rows)
 
 

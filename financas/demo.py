@@ -7,17 +7,17 @@ from __future__ import annotations
 
 import json
 import random
-from datetime import date
+from datetime import date, timedelta
 
 import pandas as pd
 
-from . import analytics, produtos
+from . import analytics, dinheiro, pessoas, produtos
 from .categorize import recategorize
 from .db import session
 
 TABLES = ("transactions", "accounts", "utility_bills", "holdings", "loans", "loan_schedule", "loan_payments", "people",
           "bank_loans", "bank_loan_payments", "car_events", "car_fixed", "car_profile", "fipe_history", "card_bills",
-          "user_rules", "other_income", "product_links", "sync_log")
+          "user_rules", "other_income", "product_links", "sync_log", "categories", "category_keep", "category_changes")
 
 
 def seed() -> None:
@@ -235,7 +235,23 @@ def seed() -> None:
         conn.execute("INSERT INTO user_rules(pattern, category) VALUES ('padaria dona maria','Alimentação fora')")
         conn.execute("INSERT INTO sync_log(source, ok, message) VALUES ('demo', 1, 'Dados fictícios gerados para demonstração')")
 
+        # saques: um já gasto, um pela metade e um intocado (os textos variam como variam entre os bancos)
+        conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES ('cash_since', ?)",
+                     ((today - timedelta(days=60)).isoformat(),))
+        tx("demo-cc", (today - timedelta(days=75)).isoformat(), "SAQUE BANCO 24 HORAS", -250.0)  # antes do controle
+        for k, (days, desc, amount) in enumerate(((40, "SAQUE BANCO 24 HORAS", 600.0), (12, "SAQUE CARTAO DEBITO", 1000.0),
+                                                  (3, "SAQUE TERMINAL 0042", 300.0))):
+            tx("demo-cc", (today - timedelta(days=days)).isoformat(), desc, -amount)
         recategorize(conn)
+        for days, amount, cat, what in ((39, 420.0, "Mercado", "Feira do mês"),
+                                        (36, 180.0, "Moradia", "Conserto do portão"),
+                                        (11, 600.0, "Moradia", "Pedreiro")):
+            dinheiro.spend(conn, amount, today - timedelta(days=days), cat, what)
+        # dinheiro recebido em mãos, e mais um gasto
+        neide = pessoas.add(conn, "Neide Exemplo Ramos")
+        dinheiro.receive(conn, 500.0, today - timedelta(days=8), neide, note="Aluguel da sala (exemplo)")
+        dinheiro.spend(conn, 120.0, today - timedelta(days=5), "Alimentação fora", "Almoço de domingo")
+        conn.execute("UPDATE transactions SET source='demo' WHERE source='manual'")  # deixa gerar de novo por cima
         for desc, product, store in (("MAGALU GELADEIRA", "Geladeira Frost Free", "Magalu"),
                                      ("AMAZON FONE BLUETOOTH", "Fone Bluetooth", "Amazon")):
             first = conn.execute("SELECT id FROM transactions WHERE description=? ORDER BY date LIMIT 1", (desc,)).fetchone()

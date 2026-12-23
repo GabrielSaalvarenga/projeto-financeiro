@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS transactions (
     manual_category    TEXT,                 -- correção do usuário só para este lançamento (vence tudo)
     tag                TEXT,                 -- subdivisão livre (ex.: viagem 'Capitólio 2025')
     product            TEXT,                 -- produto comprado, vindo de product_links (ex.: 'Projetor XGIMI')
-    comment            TEXT                  -- comentário escrito pelo dono (observação livre; o sync não mexe)
+    comment            TEXT,                 -- comentário escrito pelo dono (observação livre; o sync não mexe)
+    person_id          INTEGER               -- ficha da pessoa (people.id): de quem recebi / a quem paguei em dinheiro
 );
 CREATE INDEX IF NOT EXISTS ix_tx_date ON transactions(date);
 
@@ -110,7 +111,7 @@ CREATE TABLE IF NOT EXISTS loans (
     item        TEXT                         -- o que foi vendido (só kind='venda')
 );
 
-CREATE TABLE IF NOT EXISTS people (          -- lista de pessoas para quem empresto
+CREATE TABLE IF NOT EXISTS people (          -- ficha única de pessoas: entradas, saídas, vendas e empréstimos (pessoas.py)
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     name        TEXT NOT NULL UNIQUE,
     match_name  TEXT                         -- trecho do nome no Pix (opcional)
@@ -222,6 +223,20 @@ CREATE TABLE IF NOT EXISTS category_changes (   -- histórico das correções de
     undone_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS categories (       -- só as criadas pelo dono e as já desativadas (ver categorias.py)
+    name       TEXT PRIMARY KEY,
+    kind       TEXT NOT NULL,                -- saida | entrada | neutra
+    active     INTEGER NOT NULL DEFAULT 1,
+    custom     INTEGER NOT NULL DEFAULT 0,   -- 1 = criada pelo dono
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS category_keep (    -- lançamentos que já existiam quando a categoria foi desativada
+    category TEXT NOT NULL,
+    tx_id    TEXT NOT NULL,
+    PRIMARY KEY (category, tx_id)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS user_rules (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     pattern    TEXT NOT NULL UNIQUE,         -- nome normalizado (sem acento, minúsculo)
@@ -329,7 +344,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE transactions ADD COLUMN product TEXT")
     if "comment" not in cols:
         conn.execute("ALTER TABLE transactions ADD COLUMN comment TEXT")
-    for col in ("product_link_id INTEGER", "purchase_key TEXT"):
+    for col in ("product_link_id INTEGER", "purchase_key TEXT", "person_id INTEGER"):
         if col.split()[0] not in cols:
             conn.execute(f"ALTER TABLE transactions ADD COLUMN {col}")
     pcols = {r["name"] for r in conn.execute("PRAGMA table_info(product_links)")}
@@ -360,6 +375,15 @@ def _migrate(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE utility_bills ADD COLUMN {col}")
     from . import produtos  # aqui para não criar import circular
     produtos.migrate(conn)
+    # 0.15.0, uma vez só: os saques que já estavam no banco (em "Outros") passam a ser reconhecidos
+    if not conn.execute("SELECT 1 FROM settings WHERE key='saques_v1'").fetchone():
+        if conn.execute("SELECT 1 FROM transactions LIMIT 1").fetchone():
+            from .categorize import recategorize
+            recategorize(conn)
+        conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES ('saques_v1', '1')")
+        # o controle começa no mês corrente: um ano de extrato não vira uma fila de saques antigos a explicar
+        conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES ('cash_since', ?)",
+                     (datetime.now().date().replace(day=1).isoformat(),))
 
 
 def local_time(value) -> datetime | None:

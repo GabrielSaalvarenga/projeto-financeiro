@@ -3,6 +3,22 @@
 Versões no formato **grande.melhoria.correção** (ex.: 1.2.3): correção de erro sobe o último número,
 funcionalidade nova sobe o do meio, mudança grande sobe o primeiro.
 
+## 0.15.0 — dinheiro físico: para onde foi cada saque, e o que entrou em mãos
+- **Saque reconhecido sozinho** pelo tipo de operação que o banco informa ou pelo texto do extrato. Se o banco usar outro nome, abra o lançamento e clique em **Isto foi um saque em dinheiro** (ou crie a regra "sempre que aparecer este nome" com a categoria **Saque**).
+- **Gastos → Dinheiro físico:** um total só a dar saída, com a descrição de quanto veio de saques e quanto de dinheiro recebido. Diga para onde foi, em quantas partes precisar e em dias diferentes; o total só zera quando a soma dá o valor exato. O app usa primeiro o dinheiro de saque, e o detalhe do gasto mostra de onde ele saiu.
+- **O que falta não some:** o aviso **Falta dar saída** fica no menu em todas as telas (e em Pendências, na Visão geral) e muda na hora a cada lançamento. O dinheiro de saque sem saída conta nos gastos como **Saque sem destino**.
+- **Entradas → Registrar dinheiro recebido:** valor, dia e de quem foi. O valor entra no total a dar saída e só vira gasto quando você gasta.
+- **O dinheiro em mãos nunca fica negativo:** a saída não pode passar do que havia naquele dia (contando o que já foi gasto depois). O app diz a partir de que dia o valor cabe.
+- **Últimos lançamentos em dinheiro e extrato** (Gastos → Dinheiro físico): tudo o que você lançou, com o saldo em mãos depois de cada movimento.
+- **Categoria nova "Pagamento a pessoa":** para quando você pagou alguém por algo genérico. Conta como gasto e, em dinheiro, pede o nome de quem recebeu.
+- **Configurações → Categorias:** veja as categorias, quantos lançamentos cada uma tem, crie novas e desative as que não usa. **Desativar vale dali para a frente:** a categoria some das listas e as regras não a usam mais em lançamentos novos, mas o que já estava nela não muda (para mudar, corrija o lançamento à mão). Dá para reativar. As que o próprio app usa ficam sempre ativas.
+- **Entradas e saídas com categorias separadas:** ao corrigir uma saída, aparecem só categorias de saída; numa entrada, as de entrada, e as de saída como "Reembolso de…" (o reembolso continua abatendo o gasto). Categoria de entrada criada por você conta como renda.
+- **Tela nova "Pessoas":** uma ficha só (nome completo) para entradas e gastos em dinheiro, vendas e empréstimos. Ao digitar um nome parecido com o de alguém que já existe ("Fulano Ciclano" quando há "Fulano"), o app pergunta se é a mesma pessoa e pode completar o nome. Corrigir o nome na ficha corrige em todo lugar.
+- Corrigido: o botão **Nova pessoa**, em Nova venda, dava erro. Agora o nome novo é digitado direto no campo.
+- **Data de início do controle** (Gastos → Dinheiro físico): saque anterior a ela conta como gasto comum (**Saque antigo**) e não pede saída. Começa no dia 1 do mês em que esta versão é aberta pela primeira vez; dá para mudar quando quiser, e o total dos gastos não muda.
+- Ao atualizar, os saques que já estavam no app (em "Outros") passam a ser reconhecidos.
+- Moradia, Lazer, Educação, Viagem e Presentes e doações aparecem na lista de categorias desde a instalação.
+
 ## 0.14.1 — tela Produtos abre em instalação nova
 - Corrigido: a tela **Produtos** não abria para quem ainda não tinha ligado nenhuma compra a um produto (toda instalação nova).
 - Dados de demonstração: as compras de exemplo agora aparecem na tela Produtos.

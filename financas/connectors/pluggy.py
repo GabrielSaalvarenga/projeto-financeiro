@@ -18,7 +18,7 @@ from datetime import date, timedelta
 
 import requests
 
-from .. import config
+from .. import categorize, config, dinheiro
 from ..db import log_sync
 
 BASE = "https://api.pluggy.ai"
@@ -133,6 +133,33 @@ def _counterparty(tx: dict) -> str | None:
 _USER_FIELDS = ("manual_category", "tag", "product", "comment")
 
 
+def _confirmed_withdrawal(conn, account_id: str, p, taken: set[str]):
+    """O lançamento confirmado que substitui um saque pendente cujo dinheiro já foi gasto: mesma descrição ou também um saque, até 5
+    dias de diferença, que não seja o de outro pendente (`taken`). O valor pode vir até 5% diferente (tarifa somada pelo banco): aí o saque
+    fica com a diferença esperando saída, em vez de aparecer duas vezes."""
+    custom = categorize.user_rules(conn)
+    best = None
+    for t in conn.execute(
+            """SELECT id, date, amount, description, counterparty, source_category, counterparty_ispb, manual_category,
+                      tag, product, comment, json_extract(raw,'$.operationType') AS operation,
+                      abs(julianday(date)-julianday(?)) AS days FROM transactions
+               WHERE source='pluggy' AND account_id=? AND id<>? AND amount<0
+                 AND json_extract(raw,'$.status')='POSTED' AND abs(julianday(date)-julianday(?))<=5""",
+            (p["date"], account_id, p["id"], p["date"])):
+        if t["id"] in taken:
+            continue
+        diff = abs(t["amount"] - p["amount"])
+        same = (t["description"] or "").strip().lower() == (p["description"] or "").strip().lower()
+        if diff > 0.05 * abs(p["amount"]) + 0.005 or not (same or (t["manual_category"] or categorize.categorize(
+                t["description"], t["counterparty"], t["source_category"], t["amount"], custom, t["counterparty_ispb"],
+                t["operation"])) == categorize.WITHDRAWAL):
+            continue
+        rank = (diff > 0.005, not same, t["days"], diff)
+        if best is None or rank < best[0]:
+            best = (rank, t)
+    return best[1] if best else None
+
+
 def drop_replaced_pending(conn, account_id: str, since: str, seen: set[str] | None = None) -> int:
     """Apaga lançamentos PENDENTES que foram substituídos pela versão confirmada.
 
@@ -146,11 +173,11 @@ def drop_replaced_pending(conn, account_id: str, since: str, seen: set[str] | No
     O que a pessoa editou no pendente (categoria, tag, produto, comentário) passa para o gêmeo.
     """
     pend = conn.execute(
-        """SELECT id, date, amount, description, manual_category, tag, product, comment FROM transactions
+        """SELECT id, date, amount, description, category, manual_category, tag, product, comment FROM transactions
            WHERE source='pluggy' AND account_id=? AND date>=? AND json_extract(raw,'$.status')='PENDING'""",
         (account_id, since),
     ).fetchall()
-    removed = 0
+    removed, taken = 0, set()
     for p in pend:
         if seen is not None and p["id"] in seen:
             continue
@@ -163,12 +190,23 @@ def drop_replaced_pending(conn, account_id: str, since: str, seen: set[str] | No
                ORDER BY abs(julianday(date)-julianday(?)) LIMIT 1""",
             (account_id, p["id"], p["amount"], p["description"] or "", p["date"], p["date"]),
         ).fetchone()
+        spent = p["category"] == categorize.WITHDRAWAL and dinheiro.is_needed(conn, p["id"])
+        if spent:  # saque cujo dinheiro já foi gasto: o confirmado pode vir com outra descrição
+            twin = _confirmed_withdrawal(conn, account_id, p, taken)
+            if twin is None:  # sem o confirmado, apagar deixaria os gastos sem dinheiro: tenta na próxima vez
+                continue
         if twin is None and not seen:  # sem gêmeo e a Pluggy não devolveu nada: na dúvida, mantém
             continue
         if twin is not None:
             for f in _USER_FIELDS:
                 if p[f] and not twin[f]:
                     conn.execute(f"UPDATE transactions SET {f}=? WHERE id=?", (p[f], twin["id"]))
+            if spent:
+                taken.add(twin["id"])
+                conn.execute("UPDATE transactions SET category=? WHERE id=?", (categorize.WITHDRAWAL, twin["id"]))
+            # se o pendente já estava no app quando uma categoria foi desativada, o confirmado é o mesmo lançamento
+            conn.execute("INSERT OR IGNORE INTO category_keep(category, tx_id) SELECT category, ? FROM category_keep "
+                         "WHERE tx_id=?", (twin["id"], p["id"]))
         conn.execute("DELETE FROM transactions WHERE id=?", (p["id"],))
         removed += 1
     return removed
