@@ -26,6 +26,12 @@ ACCOUNT = cz.CASH_ACCOUNT
 IN_CATEGORY = "Outras entradas"
 # Fora dos gastos, mas são destinos de verdade para dinheiro vivo: pagar a fatura e depositar de volta na conta.
 NEUTRAL = ("Pagamento de fatura", "Transferência interna")
+# Tudo o que mexe no dinheiro em mãos fora os saques: os lançamentos em dinheiro e a parte em dinheiro (ou o troco) dos
+# pagamentos com cheque, que são um gasto só na conta "Cheques" (cheques.py).
+_MOVES = ("SELECT rowid AS seq, id, date, amount, category, description, counterparty, 1 AS own FROM transactions "
+          f"WHERE account_id='{ACCOUNT}' UNION ALL SELECT t.rowid, t.id, t.date, p.cash, t.category, "
+          "CASE WHEN p.cash>0 THEN 'Troco do pagamento com cheque: ' ELSE 'Parte em dinheiro do pagamento com cheque: ' END "
+          "|| t.description, t.counterparty, 0 FROM cheque_payments p JOIN transactions t ON t.id=p.tx_id WHERE p.cash<>0")
 _NOT_AN_EXPENSE = {"Pix enviado", cz.UNASSIGNED, cz.OLD_WITHDRAWAL}
 
 
@@ -81,8 +87,7 @@ def allocate(conn) -> dict:
                "amount": -cents(r["amount"]), "left": -cents(r["amount"]), "old": str(r["date"])[:10] < start}
               for r in conn.execute("SELECT id, date, description, amount FROM transactions WHERE category=? AND amount<0 "
                                     "AND COALESCE(account_id,'')<>? ORDER BY date, id", (cz.WITHDRAWAL, ACCOUNT))]
-    rows = conn.execute("SELECT id, date, amount FROM transactions WHERE account_id=? ORDER BY date, rowid",
-                        (ACCOUNT,)).fetchall()
+    rows = conn.execute(f"SELECT * FROM ({_MOVES}) ORDER BY date, seq").fetchall()
     got = [{"id": None, "date": str(r["date"])[:10], "left": cents(r["amount"])} for r in rows if r["amount"] > 0]
     new, old = [w for w in saques if not w["old"]], [w for w in reversed(saques) if w["old"]]
     origin: dict[str, list] = {}
@@ -133,8 +138,7 @@ def statement(conn) -> list[dict]:
         if cents(value):
             rows.append({"id": w["id"], "date": w["date"], "amount": value, "category": cz.WITHDRAWAL,
                          "description": w["description"], "counterparty": None, "mine": False, "seq": 0})
-    for r in conn.execute("SELECT rowid AS seq, id, date, amount, category, description, counterparty FROM transactions "
-                          "WHERE account_id=?", (ACCOUNT,)):
+    for r in conn.execute(_MOVES):
         rows.append({**dict(r), "date": str(r["date"])[:10], "mine": True})
     rows.sort(key=lambda r: (r["date"], r["amount"] < 0, r["seq"]))  # no mesmo dia, entra antes de sair
     total = 0
@@ -193,14 +197,9 @@ def _insert(conn, day: date, amount_c: int, category: str, description: str, per
     return tx_id
 
 
-def spend(conn, amount: float, day: date, category: str, what: str | None = None,
-          person_id: int | None = None) -> str:
-    """Dá saída a parte do dinheiro em mãos. De onde ele veio é o `allocate` que diz."""
-    _begin(conn)
-    c = cents(amount)
+def spend_category(conn, category: str, person_id: int | None) -> tuple[str, bool]:
+    """Confere a categoria de um gasto em dinheiro ou cheque. Devolve (nome, é nova: falta criar)."""
     category = " ".join((category or "").split())
-    if c <= 0:
-        raise Blocked("Informe um valor maior que zero.")
     if not category:
         raise Blocked("Escolha a categoria do gasto.")
     found = categorias.find(conn, category)
@@ -211,18 +210,39 @@ def spend(conn, amount: float, day: date, category: str, what: str | None = None
         raise Blocked(f"“{known}” não serve para um gasto em dinheiro. Escolha para onde o dinheiro foi.")
     if known == cz.PERSON_PAYMENT and person_id is None:
         raise Blocked("Diga para quem você pagou.")
+    return known, found is None
+
+
+def new_category(conn, name: str) -> str:
+    """Categoria digitada na hora: entra na lista de saídas."""
+    try:
+        return categorias.create(conn, name, categorias.OUT)
+    except categorias.Invalid as e:
+        raise Blocked(str(e)) from e
+
+
+def check_room(conn, c: int, day: date) -> None:
+    """Recusa uma saída de `c` centavos que o dinheiro em mãos não cobre, no total ou naquele dia."""
     total, room = cents(balance(conn)["total"]), cents(room_on(conn, day))
     if c > total:
         raise Blocked(f"Você tem {_money(total)} em dinheiro e lançou {_money(c)}. Registre antes a entrada do que falta.")
     if c > room:
-        fits = first_day_for(conn, amount)
+        fits = first_day_for(conn, c / 100)
         raise Blocked(f"Em {_day(day)} dava para gastar até {_money(room)}, e você lançou {_money(c)}."
                       + (f" Este valor cabe a partir de {_day(fits)}." if fits else ""))
-    if found is None:  # digitada na hora: entra na lista de saídas
-        try:
-            known = categorias.create(conn, known, categorias.OUT)
-        except categorias.Invalid as e:
-            raise Blocked(str(e)) from e
+
+
+def spend(conn, amount: float, day: date, category: str, what: str | None = None,
+          person_id: int | None = None) -> str:
+    """Dá saída a parte do dinheiro em mãos. De onde ele veio é o `allocate` que diz."""
+    _begin(conn)
+    c = cents(amount)
+    if c <= 0:
+        raise Blocked("Informe um valor maior que zero.")
+    known, new = spend_category(conn, category, person_id)
+    check_room(conn, c, day)
+    if new:
+        known = new_category(conn, known)
     return _insert(conn, day, -c, known, (what or "").strip() or f"{known} (dinheiro)", person_id, None)
 
 

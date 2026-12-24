@@ -11,13 +11,14 @@ from datetime import date, timedelta
 
 import pandas as pd
 
-from . import analytics, dinheiro, pessoas, produtos
+from . import analytics, cheques, dinheiro, pessoas, produtos
 from .categorize import recategorize
 from .db import session
 
 TABLES = ("transactions", "accounts", "utility_bills", "holdings", "loans", "loan_schedule", "loan_payments", "people",
           "bank_loans", "bank_loan_payments", "car_events", "car_fixed", "car_profile", "fipe_history", "card_bills",
-          "user_rules", "other_income", "product_links", "sync_log", "categories", "category_keep", "category_changes")
+          "user_rules", "other_income", "product_links", "sync_log", "categories", "category_keep", "category_changes",
+          "cheques", "cheque_payments", "cheque_events")
 
 
 def seed() -> None:
@@ -251,6 +252,24 @@ def seed() -> None:
         neide = pessoas.add(conn, "Neide Exemplo Ramos")
         dinheiro.receive(conn, 500.0, today - timedelta(days=8), neide, note="Aluguel da sala (exemplo)")
         dinheiro.spend(conn, 120.0, today - timedelta(days=5), "Alimentação fora", "Almoço de domingo")
+        # cheques: um pagamento com dois cheques e dinheiro, um depósito já ligado ao banco, um devolvido e dois guardados
+        cheques.set_enabled(conn, True)
+        ago = lambda n: today - timedelta(days=n)  # noqa: E731
+        otavio, lia, bento = (pessoas.add(conn, n) for n in ("Otávio Exemplo Prado", "Lia Exemplo Moura", "Bento Exemplo Reis"))
+        a = cheques.receive(conn, 1000.0, ago(20), otavio, ago(20), bank="Banco Exemplo", number="000101", same_place=True)
+        b = cheques.receive(conn, 750.0, ago(18), lia, ago(18), number="000202", issuer_id=bento, endorsed=True)
+        cheques.pay(conn, [a, b], 1900.0, ago(6), "Moradia", neide, "Reforma do banheiro")
+        c = cheques.receive(conn, 480.0, ago(15), lia, ago(15), bank="Banco Exemplo", number="000203")
+        cheques.deposit(conn, [c], ago(10))
+        tx("demo-cc", ago(9).isoformat(), "DEPOSITO CHEQUE", 480.0)
+        recategorize(conn)
+        cheques.link(conn, c, cheques.candidates(conn, c)[0]["id"])
+        d = cheques.receive(conn, 320.0, ago(16), bento, ago(16), number="000301")
+        cheques.deposit(conn, [d], ago(7))
+        cheques.no_bank(conn, d)
+        cheques.bounce(conn, d, ago(5), "11, sem fundos")
+        cheques.receive(conn, 1200.0, ago(4), otavio, ago(4), bank="Banco Exemplo", number="000102", good_for=today + timedelta(days=20))
+        cheques.receive(conn, 600.0, ago(25), lia, ago(25), number="000204", can_pass=False, same_place=True)
         conn.execute("UPDATE transactions SET source='demo' WHERE source='manual'")  # deixa gerar de novo por cima
         for desc, product, store in (("MAGALU GELADEIRA", "Geladeira Frost Free", "Magalu"),
                                      ("AMAZON FONE BLUETOOTH", "Fone Bluetooth", "Amazon")):

@@ -11,6 +11,7 @@ nao_gasto:
   - Empréstimo recebido
   - Pix no crédito (duplicado)   # a linha da fatura repete o Pix que já saiu na conta
   - Saque                        # dinheiro vivo: o gasto são as partes do saque (o que falta conta como "Saque sem destino")
+  - Cheque devolvido             # cheque que voltou: a entrada dele é desfeita (tela Cheques)
   - Compra cancelada             # compra desfeita e estornada (marcada na tela Produtos)
 
 # Contas cujo movimento é só dinheiro seu circulando entre contas/investimentos (pela instituição).

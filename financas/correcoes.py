@@ -72,7 +72,7 @@ def allowed_categories(conn, tx_id: str, cats: list[str]) -> list[str]:
 
 def can_be_withdrawal(conn, tx_id: str) -> bool:
     r = conn.execute("SELECT amount, account_id FROM transactions WHERE id=?", (tx_id,)).fetchone()
-    return r is not None and r["amount"] < 0 and r["account_id"] != cz.CASH_ACCOUNT
+    return r is not None and r["amount"] < 0 and r["account_id"] not in cz.OWN_ACCOUNTS
 
 
 def _spent(conn, tx_id: str) -> bool:
@@ -84,7 +84,18 @@ _SPENT_MSG = ("O dinheiro deste saque já foi usado em gastos lançados. Apague 
               "físico) para mudar a categoria.")
 
 
+def _check_cheque(conn, tx_id: str, category: str | None) -> None:
+    """O crédito (ou a devolução) ligado a um cheque fica neutro, e a entrada de um cheque devolvido, desfeita."""
+    if category != "Transferência interna" and conn.execute(
+            "SELECT 1 FROM cheques WHERE bank_tx_id=? OR return_tx_id=?", (tx_id, tx_id)).fetchone():
+        raise Blocked("Este lançamento está ligado a um cheque depositado. Desfaça o depósito em **Cheques** para mudar.")
+    now = _state(conn, tx_id)
+    if category == cz.BOUNCED_CHECK or (now is not None and now["category"] == cz.BOUNCED_CHECK):
+        raise Blocked(f"**{cz.BOUNCED_CHECK}** é controlada pela tela **Cheques**.")
+
+
 def check(conn, tx_id: str, category: str | None) -> None:
+    _check_cheque(conn, tx_id, category)
     if category == INVESTMENT and is_spending(conn, tx_id):
         raise Blocked("Um gasto não pode ir para **Investimento**. Se o dinheiro foi emprestado a alguém, escolha "
                       f"**{LOAN}**; se foi para uma conta sua, **Transferência interna**.")
@@ -202,6 +213,7 @@ def undo(conn, change_id: int) -> str:
     else:
         if _state(conn, c["tx_id"]) is None:
             raise Blocked("O lançamento não existe mais no banco.")
+        _check_cheque(conn, c["tx_id"], None)
         if _spent(conn, c["tx_id"]):
             raise Blocked(_SPENT_MSG)
         if c["kind"] == "produto":

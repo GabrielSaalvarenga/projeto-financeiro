@@ -21,9 +21,9 @@ import streamlit as st
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from financas import __version__, analytics, backup, config, logs, periodo, settings  # noqa: E402
-from financas import categorias, correcoes, dinheiro, pessoas, produtos  # noqa: E402
+from financas import categorias, cheques, correcoes, dinheiro, pessoas, produtos  # noqa: E402
 from financas import sync as syncjob  # noqa: E402
-from financas.categorize import (CASH_ACCOUNT, OLD_WITHDRAWAL, PERSON_PAYMENT, UNASSIGNED, WITHDRAWAL, add_product_link, add_rule, all_categories, all_tags, delete_product_link,  # noqa: E402
+from financas.categorize import (CASH_ACCOUNT, CHECK_ACCOUNT, OWN_ACCOUNTS, OLD_WITHDRAWAL, PERSON_PAYMENT, UNASSIGNED, WITHDRAWAL, add_product_link, add_rule, all_categories, all_tags, delete_product_link,  # noqa: E402
                                  delete_rule, non_spending, normalize, recategorize, set_comment, set_tag,
                                  purchase_key, store_pattern)
 from financas.db import local_time  # noqa: E402
@@ -306,17 +306,17 @@ if len(_owners) > 1:
 
 # ---------------- navegação: menu agrupado e um endereço por tela (?tela=gastos)
 NAV_ICONS = {"Começar": "flag", "Visão geral": "space_dashboard", "Gastos": "receipt_long", "Produtos": "shopping_bag",
-             "Entradas": "savings", "Pessoas": "groups",
+             "Entradas": "savings", "Cheques": "money_bag", "Pessoas": "groups",
              "Cartão": "credit_card", "Previsão": "event_upcoming", "Contas de consumo": "bolt",
              "Empréstimos e vendas": "handshake", "Carro": "directions_car", "Investimentos": "trending_up",
              "Sincronizar": "sync", "Configurações": "settings"}
 NAV_GROUPS = [("", ["Visão geral"]),
-              ("Dia a dia", ["Gastos", "Produtos", "Entradas", "Cartão", "Contas de consumo", "Pessoas"]),
+              ("Dia a dia", ["Gastos", "Produtos", "Entradas", "Cheques", "Cartão", "Contas de consumo", "Pessoas"]),
               ("Compromissos", ["Empréstimos e vendas", "Previsão"]),
               ("Patrimônio", ["Investimentos", "Carro"]),
               ("Painel", ["Sincronizar", "Configurações", "Começar"])]
 SLUGS = {"Começar": "comecar", "Visão geral": "visao-geral", "Gastos": "gastos", "Produtos": "produtos",
-         "Entradas": "entradas", "Pessoas": "pessoas",
+         "Entradas": "entradas", "Cheques": "cheques", "Pessoas": "pessoas",
          "Cartão": "cartao", "Previsão": "previsao", "Contas de consumo": "contas", "Empréstimos e vendas": "emprestimos",
          "Carro": "carro", "Investimentos": "investimentos", "Sincronizar": "sincronizar", "Configurações": "configuracoes"}
 BY_SLUG = {v: k for k, v in SLUGS.items()}
@@ -328,6 +328,10 @@ elif st.session_state.get("page") not in NAV_ICONS:  # instalação nova (sem co
     from financas import connections
     fresh = df.empty and not any(connections.is_configured(s) for s in connections.SOURCES)
     st.session_state["page"] = "Começar" if fresh else "Visão geral"
+with session() as conn:
+    CHECKS_ON = cheques.enabled(conn)  # opcional (Configurações → Cheques): desligado, some do menu e dos avisos
+if st.session_state["page"] == "Cheques" and not CHECKS_ON:
+    st.session_state["page"] = "Visão geral"
 page = st.session_state["page"]
 st.session_state["_tela_seen"] = SLUGS[page]
 if st.query_params.get("tela") != SLUGS[page]:
@@ -362,6 +366,8 @@ for _group, _names in NAV_GROUPS:
     if _group:
         st.sidebar.html(f'<p class="pf-navgroup">{_group}</p>')
     for _n in _names:
+        if _n == "Cheques" and not CHECKS_ON:
+            continue
         st.sidebar.button(_n, key=f"nav_{SLUGS[_n]}", icon=f":material/{NAV_ICONS[_n]}:", on_click=_nav, args=(_n,),
                           type="secondary" if _n == page else "tertiary", use_container_width=True)
 
@@ -666,6 +672,18 @@ def cash_origin(t: pd.DataFrame, r) -> str:
                       for wid, c in r.cash_from)
 
 
+def check_origin(r) -> str:
+    """Como um pagamento com cheque foi composto ("" se não é um)."""
+    if r.account_id != CHECK_ACCOUNT:
+        return ""
+    with session() as conn:
+        p = cheques.payment(conn, r.id)
+    parts = [f"{brl(c['amount'])} do cheque de {c['person']}" + ("" if c["valid"] else " (voltou: não conta)") for c in p["cheques"]]
+    if p["cash"]:
+        parts.append(f"{brl(-p['cash'])} em dinheiro" if p["cash"] < 0 else f"troco de {brl(p['cash'])}")
+    return " · ".join(parts)
+
+
 def cash_actions(r) -> None:
     """No detalhe de um lançamento: dar saída a um saque, marcar uma saída como saque ou apagar o que é em dinheiro."""
     if r.category == WITHDRAWAL and r.amount < 0:
@@ -680,6 +698,12 @@ def cash_actions(r) -> None:
                 st.rerun()
         else:
             visual.scope("Todo o dinheiro deste saque já teve saída.")
+    elif r.account_id == CHECK_ACCOUNT:
+        if not CHECKS_ON:
+            visual.scope("Lançamento de cheque. Para mexer nele, ative o controle de cheques em Configurações.")
+        elif st.button("Abrir em Cheques", key=f"tx_chq_{r.id}", icon=":material/money_bag:"):
+            goto_checks()
+            st.rerun()
     elif r.account_id == CASH_ACCOUNT:
         with st.popover("Apagar este lançamento", icon=":material/delete:"):
             st.markdown("O valor volta para **Falta dar saída**." if r.amount < 0 else
@@ -850,6 +874,9 @@ def cash_panel() -> None:
             visual.scope("Nenhum dinheiro esperando saída.")
         st.button("Registrar dinheiro recebido", key="din_to_in", icon=":material/arrow_forward:",
                   on_click=goto_cash_in, use_container_width=True, disabled=VIEW is not None)
+        if CHECKS_ON:
+            st.button("Pagar com cheque (e completar em dinheiro)", key="din_to_chq", icon=":material/money_bag:",
+                      on_click=goto_checks, args=("pay",), use_container_width=True, disabled=VIEW is not None)
         cash_statement()
         cash_since_form(everything, start)
 
@@ -903,6 +930,413 @@ def cash_since_form(everything: list[dict], start: date | None) -> None:
                 dinheiro.set_since(conn, new)
             cash_message(f"Controle de saques a partir de {new:%d/%m/%Y}.")
             st.rerun()
+
+
+# ------------------------------------------------------------------ cheques (opcional: Configurações → Cheques)
+CHECK_BADGES = {cheques.HELD: "info", cheques.PASSED: "ok", cheques.DEPOSITED: "ok", cheques.BOUNCED: "late", cheques.CLOSED: "info"}
+PLACES = {"Não sei": None, "Mesma praça do banco": True, "Outra praça": False}
+
+
+def _br(iso) -> str:
+    return f"{date.fromisoformat(str(iso)[:10]):%d/%m/%Y}"
+
+
+def check_message(text: str, ok: bool = True) -> None:
+    st.session_state["chq_msg"] = (text, ok)
+
+
+def goto_checks(form: str | None = None) -> None:
+    st.session_state["page"] = "Cheques"
+    st.session_state["chq_form"] = form
+
+
+def _check_form(name: str) -> None:
+    st.session_state["chq_form"] = None if st.session_state.get("chq_form") == name else name
+
+
+def check_deadline(c: dict) -> tuple[str, str]:
+    """(texto do prazo, cor do aviso) de um cheque guardado."""
+    d = cheques.deadline(c)
+    if d["state"] == "void":
+        return f"prescrito em {d['void_on']:%d/%m/%Y}", "late"
+    if d["state"] == "late":
+        return f"prazo de apresentação passou em {d['present_by']:%d/%m/%Y}", "late"
+    return f"apresentar até {d['present_by']:%d/%m/%Y}", "soon" if d["state"] == "soon" else ""
+
+
+def check_label(c: dict) -> str:
+    return f"{c['person']} · {brl(c['amount'])}" + (f" · nº {c['number']}" if c["number"] else "") + f" · {_br(c['received'])}"
+
+
+def check_row(c: dict, key: str) -> None:
+    due, tone = check_deadline(c)
+    bits = [f"emitido por {c['issuer']}" if c["issuer"] != c["person"] else "", c["bank"] or "",
+            f"nº {c['number']}" if c["number"] else ""]
+    badge = visual.badge(cheques.STATUS_NAMES[c["status"]], CHECK_BADGES[c["status"]])
+    if c["status"] == cheques.HELD:
+        bits += [f"bom para {_br(c['good_for'])}" if c["good_for"] else "", due, "" if c["can_pass"] else "só para depositar"]
+        badge = visual.badge("Prazo perto" if tone == "soon" else "Fora do prazo", tone) if tone else ""
+    elif c["status"] == cheques.PASSED:
+        bits.append(f"passado a {c['passed_to']} em {_br(c['passed_on'])}")
+    elif c["status"] == cheques.DEPOSITED:
+        bits.append(f"depositado em {_br(c['deposited'])}")
+    elif c["returned"]:
+        bits.append(f"devolvido em {_br(c['returned'])}")
+    a_, b_ = st.columns([12, 1], vertical_alignment="center")
+    a_.html(visual.row_html(visual.mark("money_bag", "icon"), c["person"], " · ".join(b for b in bits if b), brl(c["amount"]),
+                            badge_html=badge))
+    if b_.button("", icon=":material/chevron_right:", key=f"{key}_{c['id']}", type="tertiary", help="Abrir o cheque"):
+        check_dialog(c["id"])
+
+
+def check_details_fields(k: str, c: dict | None = None) -> dict:
+    """Os dados escritos no cheque: os mesmos campos ao registrar e ao corrigir."""
+    c = c or {}
+    def day(v):
+        return date.fromisoformat(v) if v else None
+    a, b, d = st.columns(3)
+    issued = a.date_input("Data de emissão", value=day(c.get("issued")) or date.today(), format="DD/MM/YYYY", key=f"{k}_e",
+                          help="A data escrita no cheque. É dela que o prazo conta, mesmo num pré-datado.")
+    good = b.date_input("Bom para (opcional)", value=day(c.get("good_for")), format="DD/MM/YYYY", key=f"{k}_g",
+                        help="A data combinada para depositar, se houver. Ela não aumenta o prazo do cheque.")
+    names = {v: n for n, v in PLACES.items()}
+    now = c.get("same_place")
+    place = d.selectbox("Cidade de emissão", list(PLACES), index=list(PLACES).index(names[None if now is None else bool(now)]),
+                        key=f"{k}_l", help="Mesma praça da agência do cheque: 30 dias para apresentar. Outra praça: 60 dias. "
+                                           "Na dúvida, o app usa 30.")
+    a, b = st.columns(2)
+    bank = a.text_input("Banco (opcional)", c.get("bank") or "", key=f"{k}_b", max_chars=40)
+    number = b.text_input("Número do cheque (opcional)", c.get("number") or "", key=f"{k}_n", max_chars=10,
+                          help="Só o número do cheque. Não escreva o número da conta.")
+    can = st.checkbox("Pode ser repassado a outra pessoa", bool(c.get("can_pass", 1)), key=f"{k}_r",
+                      help="Desmarque se estiver escrito “não à ordem” no cheque, ou se combinaram que ele só pode ser "
+                           "depositado. Cheque cruzado pode ser repassado, mas só é pago por depósito.")
+    signed = st.checkbox("Já está assinado no verso", bool(c.get("endorsed", 0)), key=f"{k}_s",
+                         help="Se o cheque está no nome de outra pessoa, ela precisa assinar no verso para você poder usar.")
+    return {"issued": issued, "good_for": good, "same_place": PLACES[place], "bank": bank, "number": number,
+            "can_pass": can, "endorsed": signed}
+
+
+def _asked(key: str, who) -> bool:
+    """Digitou um nome e ainda não disse se é a mesma pessoa."""
+    return bool(st.session_state.get(key)) and who is None
+
+
+def check_in_form() -> None:
+    ss = st.session_state
+    k = f"chq_i_{ss.get('chq_n', 0)}"
+    a, b = st.columns(2)
+    amount = a.number_input("Valor do cheque (R$)", min_value=0.0, step=50.0, format="%.2f", key=f"{k}_v")
+    with b:
+        who = person_picker("De quem você recebeu", f"{k}_p")
+    a, b = st.columns(2)
+    day = a.date_input("Dia em que recebeu", value=date.today(), max_value=date.today(), format="DD/MM/YYYY", key=f"{k}_d")
+    with session() as conn:
+        kind = b.selectbox("Tipo de entrada", dinheiro.in_categories(conn), key=f"{k}_c")
+    third = st.checkbox("O cheque é de outra pessoa (quem emitiu não é quem me deu)", key=f"{k}_t")
+    issuer = person_picker("Quem emitiu o cheque", f"{k}_q") if third else None
+    if third and who:
+        visual.scope("Confira se o verso tem a assinatura de quem está no cheque: sem ela, você pode não conseguir usar.")
+    d = check_details_fields(k)
+    note = st.text_input("Observação (opcional)", key=f"{k}_o", placeholder="ex.: venda da bicicleta")
+    missing = ([] if amount > 0 else ["informar o valor"]) + ([] if who else ["dizer de quem foi"]) \
+        + ([] if issuer or not third else ["dizer quem emitiu"]) + ([] if day and d["issued"] else ["preencher as datas"])
+    if missing:
+        visual.scope("Para registrar, falta: " + ", ".join(missing) + ".")
+    if st.button("Registrar cheque", type="primary", key=f"{k}_ok", icon=":material/check:",
+                 disabled=bool(missing) or VIEW is not None):
+        try:
+            with session() as conn:
+                pid, name = save_person(conn, who)
+                iid = save_person(conn, issuer)[0]
+                cheques.receive(conn, amount, day, pid, category=kind, issuer_id=iid, note=note, **d)
+        except (dinheiro.Blocked, pessoas.Invalid) as e:
+            check_message(str(e), ok=False)
+            st.rerun()
+        ss["chq_n"], ss["chq_form"] = ss.get("chq_n", 0) + 1, None
+        check_message(f"Cheque de {brl(amount)}, de {name}, guardado. Ele conta como entrada de {day:%d/%m/%Y}.")
+        st.rerun()
+
+
+def check_pay_form(held: list[dict]) -> None:
+    """Passar cheques a alguém, completando em dinheiro ou recebendo troco: um gasto só."""
+    ss = st.session_state
+    k = f"chq_p_{ss.get('chq_n', 0)}"
+    usable = {c["id"]: c for c in held if c["can_pass"]}
+    if not usable:
+        st.info("Nenhum cheque guardado pode ser repassado.")
+        return
+    if len(usable) < len(held):
+        visual.scope(f"{_plural(len(held) - len(usable), 'cheque não aparece', 'cheques não aparecem')} aqui: só para depositar.")
+    ids = st.multiselect("Quais cheques", list(usable), format_func=lambda i: check_label(usable[i]), key=f"{k}_ids",
+                         placeholder="Escolha um ou mais")
+    chosen = [usable[i] for i in ids]
+    in_checks = sum(dinheiro.cents(c["amount"]) for c in chosen) / 100
+    a, b = st.columns(2)
+    same = a.checkbox("O valor é exatamente o dos cheques", True, key=f"{k}_x",
+                      help="Desmarque para completar em dinheiro ou receber troco.")
+    total = in_checks if same else a.number_input("Valor total pago (R$)", min_value=0.0, step=50.0, format="%.2f", key=f"{k}_v")
+    day = b.date_input("Dia", value=date.today(), max_value=date.today(), format="DD/MM/YYYY", key=f"{k}_d")
+    a, b = st.columns(2)
+    with a:
+        who = person_picker("Para quem você passou", f"{k}_p")
+    with session() as conn:
+        cats = [c for c in dinheiro.categories(conn) if c != cheques.INTERNAL]
+        room = dinheiro.room_on(conn, day) if day else 0.0
+    cat = b.selectbox("Para onde foi", cats, index=0, key=f"{k}_c", accept_new_options=True)
+    what = st.text_input("O que foi (opcional)", key=f"{k}_o", placeholder="ex.: máquina de lavar usada")
+    cash = (dinheiro.cents(total) - dinheiro.cents(in_checks)) / 100 if ids and total > 0 else 0.0
+    if ids and total > 0:
+        rows = [visual.row_html("", f"Cheque de {c['person']}", "", brl(c["amount"])) for c in chosen]
+        if cash:
+            rows.append(visual.row_html("", "Em dinheiro" if cash > 0 else "Troco que você recebe em dinheiro", "", brl(abs(cash))))
+        visual.rows(rows + [visual.row_html("", "Total pago", "", brl(total))])
+    short = cash > 0 and dinheiro.cents(cash) > dinheiro.cents(room)
+    if short:
+        st.error(f"Faltam {brl(cash)} em dinheiro, e em {day:%d/%m/%Y} dava para usar até {brl(room)}. Registre antes a "
+                 "entrada desse dinheiro ou escolha outro cheque.".replace("$", "\\$"))
+    if cash < 0:
+        visual.scope("O troco entra em Falta dar saída, no Dinheiro físico.")
+    for c in chosen:
+        due, tone = check_deadline(c)
+        if tone == "late":
+            st.warning(f"Cheque de {c['person']}: {due}.", icon=":material/event_busy:")
+        if day and c["good_for"] and c["good_for"] > day.isoformat():
+            visual.scope(f"O cheque de {c['person']} é bom para {_br(c['good_for'])}: avise quem vai receber.")
+    if ids:
+        visual.scope("Assine no verso antes de entregar, se o cheque estiver no seu nome. Quem assina responde se ele voltar.")
+    missing = ([] if ids else ["escolher o cheque"]) + ([] if total > 0 or not ids else ["informar o valor"]) \
+        + ([] if who else ["dizer se é a mesma pessoa" if _asked(f"{k}_p", who) else "dizer para quem"]) \
+        + ([] if cat else ["escolher a categoria"]) + ([] if day else ["informar o dia"])
+    if missing:
+        visual.scope("Para lançar, falta: " + ", ".join(missing) + ".")
+    if st.button("Lançar pagamento", type="primary", key=f"{k}_ok", icon=":material/check:",
+                 disabled=bool(missing) or short or VIEW is not None):
+        try:
+            with session() as conn:
+                pid, name = save_person(conn, who)
+                cheques.pay(conn, ids, total, day, cat, pid, what)
+        except (dinheiro.Blocked, pessoas.Invalid) as e:
+            check_message(str(e), ok=False)
+            st.rerun()
+        ss["chq_n"], ss["chq_form"] = ss.get("chq_n", 0) + 1, None
+        check_message(f"{brl(total)} pagos a {name} em {cat}, com {_plural(len(ids), 'cheque', 'cheques')}"
+                      + (f" e {brl(cash)} em dinheiro" if cash > 0 else f" e troco de {brl(-cash)}" if cash < 0 else "") + ".")
+        st.rerun()
+
+
+def check_deposit_form(held: list[dict]) -> None:
+    ss = st.session_state
+    k = f"chq_d_{ss.get('chq_n', 0)}"
+    by_id = {c["id"]: c for c in held}
+    ids = st.multiselect("Quais cheques", list(by_id), format_func=lambda i: check_label(by_id[i]), key=f"{k}_ids",
+                         placeholder="Escolha um ou mais")
+    day = st.date_input("Dia do depósito", value=date.today(), max_value=date.today(), format="DD/MM/YYYY", key=f"{k}_d")
+    for i in ids:
+        c = by_id[i]
+        due, tone = check_deadline(c)
+        if tone == "late":
+            st.warning(f"Cheque de {c['person']}: {due}.", icon=":material/event_busy:")
+        if day and c["good_for"] and c["good_for"] > day.isoformat():
+            st.warning(f"O cheque de {c['person']} é bom para {_br(c['good_for'])}. Depositar antes do combinado pode gerar "
+                       "indenização.", icon=":material/event:")
+        if c["issuer"] != c["person"]:
+            visual.scope(f"O cheque de {c['issuer']} é de terceiro: alguns bancos recusam, principalmente pelo aplicativo.")
+    visual.scope("Aqui você só registra. Quando o crédito aparecer no extrato, o app pede para ligar os dois, para o valor "
+                 "não contar duas vezes.")
+    if st.button("Registrar depósito", type="primary", key=f"{k}_ok", icon=":material/check:",
+                 disabled=not ids or not day or VIEW is not None):
+        try:
+            with session() as conn:
+                cheques.deposit(conn, ids, day)
+            check_message(f"Depósito de {brl(sum(by_id[i]['amount'] for i in ids))} registrado.")
+            ss["chq_n"], ss["chq_form"] = ss.get("chq_n", 0) + 1, None
+        except dinheiro.Blocked as e:
+            check_message(str(e), ok=False)
+        st.rerun()
+
+
+CHECK_STEPS = {"recebido": "Recebido de", cheques.PASSED: "Passado a", cheques.DEPOSITED: "Depositado",
+               cheques.BOUNCED: "Devolvido", "voltou": "Voltou para os guardados", cheques.CLOSED: "Encerrado"}
+
+
+def _check_do(fn, text: str | None = None) -> None:
+    """Executa uma ação do cheque e recarrega a tela com a mensagem."""
+    try:
+        with session() as conn:
+            out = fn(conn)
+        check_message(text or out)
+    except dinheiro.Blocked as e:
+        check_message(str(e), ok=False)
+    st.rerun()
+
+
+def check_link_box(c: dict) -> None:
+    """Ligar o depósito (ou a devolução) ao lançamento do banco."""
+    kind = cheques.needs_link(c)
+    if not kind:
+        return
+    with session() as conn:
+        found = cheques.candidates(conn, c["id"])
+    what = "O depósito" if kind == "deposito" else "A devolução"
+    st.warning(f"{what} ainda não foi ligad{'o' if kind == 'deposito' else 'a'} ao extrato do banco.", icon=":material/link:")
+    if found:
+        opts = {x["id"]: x for x in found}
+        pick = st.radio("Qual é o lançamento do banco?", list(opts), key=f"chq_l_{c['id']}_{kind}", index=0,
+                        format_func=lambda i: " · ".join(y for y in (
+                            _br(opts[i]["date"]), " ".join((opts[i]["counterparty"] or opts[i]["description"] or "").split()),
+                            brl(abs(opts[i]["amount"])).replace("$", "\\$"),
+                            f"{len(opts[i]['cheques'])} cheques juntos" if len(opts[i]["cheques"]) > 1 else "") if y))
+        visual.scope("Ele passa a Transferência interna: o cheque já contou como entrada quando você recebeu.")
+        if st.button("Ligar ao cheque", type="primary", key=f"chq_l_ok_{c['id']}", icon=":material/link:", disabled=VIEW is not None):
+            _check_do(lambda conn: cheques.link(conn, c["id"], pick), f"{what} foi ligad{'o' if kind == 'deposito' else 'a'} ao extrato.")
+    else:
+        visual.scope("Nenhum lançamento com este valor no extrato ainda. Sincronize depois que o banco processar.")
+    if st.button("Esta conta não está no app", key=f"chq_l_no_{c['id']}", disabled=VIEW is not None,
+                 help="Use quando você depositou numa conta que não aparece aqui."):
+        _check_do(lambda conn: cheques.no_bank(conn, c["id"]), "Certo: não há o que ligar neste cheque.")
+
+
+@st.dialog("Cheque", width="large")
+def check_dialog(cheque_id: int) -> None:
+    """Um cheque: dados, por quem passou, e o que dá para fazer agora."""
+    try:
+        with session() as conn:
+            c, steps = cheques.get(conn, cheque_id), cheques.events(conn, cheque_id)
+    except dinheiro.Blocked as e:
+        st.info(str(e))
+        return
+    visual.hero(f"Cheque de {c['person']}", brl(c["amount"]), cheques.STATUS_NAMES[c["status"]])
+    d = cheques.deadline(c)
+    facts = [("Quem emitiu", c["issuer"]), ("Banco", c["bank"]), ("Número", c["number"]), ("Emissão", _br(c["issued"])),
+             ("Bom para", _br(c["good_for"]) if c["good_for"] else ""),
+             ("Apresentar ao banco até", f"{d['present_by']:%d/%m/%Y}" + (" (praça não informada)" if c["same_place"] is None else "")),
+             ("Prescreve em", f"{d['void_on']:%d/%m/%Y}"), ("Pode ser repassado", "sim" if c["can_pass"] else "não, só depositar"),
+             ("Assinado no verso", "sim" if c["endorsed"] else "não"), ("Observação", c["note"])]
+    visual.rows([visual.row_html("", n, "", v) for n, v in facts if v])
+    st.markdown("**Por onde passou**")
+    visual.rows([visual.row_html("", _br(e["date"]), e["note"] or "",
+                                 CHECK_STEPS[e["kind"]] + (f" {e['person']}" if e["person"] else "")) for e in steps])
+    if c["status"] == cheques.BOUNCED:
+        who = [c["person"]] + ([c["issuer"]] if c["issuer"] != c["person"] else [])
+        st.error(f"Cobre de {' ou de '.join(who)}."
+                 + (f" {c['passed_to']} pode cobrar de você: esta parte do pagamento deixou de contar como paga."
+                    if c["payment_id"] else "") + " A entrada deste cheque foi desfeita.", icon=":material/undo:")
+    check_link_box(c)
+    if VIEW is not None:
+        return
+    k = f"chq_a_{cheque_id}"
+    if c["status"] == cheques.HELD:
+        a, b = st.columns(2)
+        if a.button("Pagar com cheque", key=f"{k}_pay", icon=":material/move_up:", use_container_width=True, disabled=not c["can_pass"]):
+            goto_checks("pay")
+            st.rerun()
+        if b.button("Depositar", key=f"{k}_dep", icon=":material/account_balance:", use_container_width=True):
+            goto_checks("dep")
+            st.rerun()
+    if c["status"] in (cheques.PASSED, cheques.DEPOSITED):
+        with st.popover("O cheque voltou", icon=":material/undo:"):
+            day = st.date_input("Dia da devolução", value=date.today(), max_value=date.today(), format="DD/MM/YYYY", key=f"{k}_bd")
+            why = st.text_input("Motivo (opcional)", key=f"{k}_bw", placeholder="ex.: 11, sem fundos")
+            visual.scope("A entrada deste cheque é desfeita" + (" e o gasto pago com ele diminui." if c["payment_id"] else "."))
+            if st.button("Registrar devolução", type="primary", key=f"{k}_bo", disabled=not day):
+                _check_do(lambda conn: cheques.bounce(conn, cheque_id, day, why), "Devolução registrada.")
+    if c["status"] == cheques.BOUNCED:
+        a, b = st.columns(2)
+        with a.popover("Guardar de novo", icon=":material/replay:", use_container_width=True):
+            visual.scope("Para depositar ou passar outra vez. A entrada volta a contar.")
+            if st.button("Guardar de novo", type="primary", key=f"{k}_re"):
+                _check_do(lambda conn: cheques.retry(conn, cheque_id, date.today()), "O cheque está guardado de novo.")
+        with b.popover("Encerrar", icon=":material/task_alt:", use_container_width=True):
+            visual.scope("Foi acertado de outro jeito ou não será pago. Se receber em dinheiro, registre em Entradas; por Pix, "
+                         "ele chega sozinho.")
+            note = st.text_input("Como terminou (opcional)", key=f"{k}_cn")
+            if st.button("Encerrar cheque", type="primary", key=f"{k}_co"):
+                _check_do(lambda conn: cheques.close(conn, cheque_id, date.today(), note), "Cheque encerrado.")
+    with st.expander("Corrigir os dados do cheque", icon=":material/edit:"):
+        new = check_details_fields(f"{k}_e", c)
+        note = st.text_input("Observação", c["note"] or "", key=f"{k}_e_o")
+        if st.button("Salvar dados", key=f"{k}_e_ok", icon=":material/check:", disabled=not new["issued"]):
+            _check_do(lambda conn: cheques.edit(conn, cheque_id, issuer_id=c["issuer_id"], note=note, **new), "Dados do cheque salvos.")
+        visual.scope("Errou o valor, o dia ou a pessoa? Apague o cheque e registre de novo.")
+    if len(steps) == 1:
+        with st.popover("Apagar este cheque", icon=":material/delete:"):
+            st.markdown("O cheque e a entrada dele somem do app.")
+            if st.button("Apagar de vez", type="primary", key=f"{k}_del"):
+                _check_do(lambda conn: cheques.delete(conn, cheque_id), "Cheque apagado.")
+    else:
+        with st.popover("Desfazer o último passo", icon=":material/undo:"):
+            last = steps[-1]
+            st.markdown(f"Desfaz: **{CHECK_STEPS[last['kind']]}{' ' + last['person'] if last['person'] else ''}**, em {_br(last['date'])}.")
+            if last["kind"] == cheques.PASSED:
+                visual.scope("O gasto é apagado, e todos os cheques desse pagamento voltam para os guardados.")
+            if st.button("Desfazer", type="primary", key=f"{k}_un"):
+                _check_do(lambda conn: cheques.undo(conn, cheque_id))
+
+
+def checks_page() -> None:
+    ss = st.session_state
+    st.title("Cheques")
+    visual.scope("De quem você recebeu, para quem passou e o que ainda está guardado. O painel só registra: não deposita nem paga.")
+    if msg := ss.pop("chq_msg", None):
+        (st.success if msg[1] else st.error)(msg[0].replace("$", "\\$"))
+        st.toast(msg[0].replace("$", "\\$"), icon=":material/check_circle:" if msg[1] else ":material/error:")
+    with session() as conn:
+        rows, s = cheques.everyone(conn), cheques.summary(conn)
+    held = sorted((c for c in rows if c["status"] == cheques.HELD), key=lambda c: cheques.deadline(c)["present_by"])
+    with st.container(border=True, key="chq_box"):
+        visual.hero("Guardado em cheque", brl(s["held"]),
+                    f"{_plural(s['n_held'], 'cheque', 'cheques')} sem uso · {brl(s['passable'])} podem ser repassados" if held
+                    else "Nenhum cheque guardado")
+        form = ss.get("chq_form")
+        for col, (name, text, icon) in zip(st.columns(3), (("in", "Registrar cheque", "add_circle"), ("pay", "Pagar com cheque", "move_up"),
+                                                           ("dep", "Depositar", "account_balance"))):
+            col.button("Fechar" if form == name else text, key=f"chq_b_{name}", icon=f":material/{'close' if form == name else icon}:",
+                       on_click=_check_form, args=(name,), use_container_width=True,
+                       type="primary" if name == "in" and form is None else "secondary",
+                       disabled=VIEW is not None or (name != "in" and not held))
+        if form == "in":
+            check_in_form()
+        elif form == "pay" and held:
+            check_pay_form(held)
+        elif form == "dep" and held:
+            check_deposit_form(held)
+    attention = {c["id"]: c for c in [c for c in rows if c["status"] == cheques.BOUNCED] + s["to_link"]}
+    rest = [c for c in reversed(rows) if c["status"] != cheques.HELD and c["id"] not in attention]
+    for title, part, key in ((f"Precisam de atenção ({len(attention)})", list(attention.values()), "chq_at"),
+                             (f"Guardados ({len(held)})", held, "chq_gu"), (f"Já usados ({len(rest)})", rest, "chq_us")):
+        if not part:
+            continue
+        st.subheader(title)
+        if key == "chq_at":
+            visual.scope("Cheques devolvidos em aberto e depósitos ainda sem ligação com o extrato do banco.")
+        with st.container(border=True, key=key):
+            n = ss.get(f"{key}_n", 30)
+            for i, c in enumerate(part[:n]):
+                if i:
+                    st.html('<hr class="pf-sep">')
+                check_row(c, key)
+            if len(part) > n:
+                st.button(f"Mostrar mais ({len(part) - n})", key=f"{key}_more", on_click=_more_rows, args=(key,))
+    if not rows:
+        st.info("Nenhum cheque registrado. Comece por **Registrar cheque**.")
+
+
+def checks_setting() -> None:
+    """Configurações → Cheques: ligar ou desligar o controle, sem apagar nada."""
+    st.subheader("Cheques")
+    with db_session() as conn:
+        on, s = cheques.enabled(conn), cheques.summary(conn)
+    new = st.toggle("Usar o controle de cheques", value=on, key=f"cfg_chq_{on}")
+    st.caption("Mostra a tela **Cheques** no menu: cheques recebidos, repassados, depositados e devolvidos. Desligar só esconde: "
+               "nada é apagado, e os totais de entradas e gastos não mudam.")
+    if not on and s["n_held"]:
+        visual.scope(f"Há {_plural(s['n_held'], 'cheque guardado', 'cheques guardados')} ({brl(s['held'])}). Com a opção desligada, "
+                     "o app não avisa sobre prazos.")
+    if new != on:
+        with db_session() as conn:
+            cheques.set_enabled(conn, new)
+        st.rerun()
 
 
 def goto_cash_in() -> None:
@@ -1056,6 +1490,8 @@ def person_sheet(person_id: int) -> None:
                             "ORDER BY date DESC LIMIT 100", (person_id,)).fetchall()
     visual.hero("Ficha", p["name"])
     st.html(visual.facts_html([("Recebi em dinheiro", brl(u["received"])), ("Paguei em dinheiro", brl(u["paid"])),
+                               *([("Recebi em cheque", brl(u["check_in"])), ("Paguei com cheque", brl(u["check_out"]))]
+                                 if u["checks"] or u["check_out"] else []),
                                ("Empréstimos e vendas", str(u["loans"]))]))
     with st.form(f"ps_{person_id}", border=False):
         new = st.text_input("Nome completo", p["name"])
@@ -1067,7 +1503,7 @@ def person_sheet(person_id: int) -> None:
             except pessoas.Invalid as e:
                 st.error(str(e))
     if rows:
-        st.markdown("**Lançamentos em dinheiro**")
+        st.markdown("**Lançamentos em dinheiro e cheque**" if u["checks"] or u["check_out"] else "**Lançamentos em dinheiro**")
         visual.rows([visual.row_html(visual.mark(r["category"], "category", small=True), r["category"],
                                      " · ".join(x for x in (f"{date.fromisoformat(r['date'][:10]):%d/%m/%Y}",
                                                             r["description"], r["comment"]) if x),
@@ -1108,11 +1544,11 @@ def tx_dialog(tx_id: str) -> None:
     title = txt(r.counterparty) or txt(r.description) or "Sem descrição"
     visual.hero(title, brl(abs(r.amount)), f"{r.date:%d/%m/%Y} · " + ("entrada" if r.amount > 0 else "saída"))
     n, tot = txt(r.installment_number), txt(r.total_installments)
-    fields = [("Categoria", r.category + (" · escolhida por você" if r.account_id == CASH_ACCOUNT else " · corrigida por você" if txt(r.manual_category) else " · pelas regras")),
+    fields = [("Categoria", r.category + (" · escolhida por você" if r.account_id in OWN_ACCOUNTS else " · corrigida por você" if txt(r.manual_category) else " · pelas regras")),
               ("Categoria que veio do banco", txt(r.source_category)),
               ("Descrição", txt(r.description)), ("Quem recebeu ou enviou", txt(r.counterparty)),
               ("Por onde passou", paid_with(r)),
-              ("De onde saiu", cash_origin(t, r)),
+              ("De onde saiu", check_origin(r) or cash_origin(t, r)),
               ("Parcela", f"{int(float(n))} de {int(float(tot))}" if n and tot else ""),
               ("Produto", txt(r.product)), ("Subdivisão", txt(r.tag))]
     visual.rows([visual.row_html("", k, "", v) for k, v in fields if v])
@@ -1151,7 +1587,7 @@ def tx_dialog(tx_id: str) -> None:
                 st.rerun()
             st.session_state["fix_pending"] = fix_request(r, new_cat, scope_, name, tag)
             st.rerun(scope="fragment")
-    if txt(r.manual_category) and r.account_id != CASH_ACCOUNT and st.button("Voltar à categoria automática", key=f"tx_auto_{tx_id}",
+    if txt(r.manual_category) and r.account_id not in OWN_ACCOUNTS and st.button("Voltar à categoria automática", key=f"tx_auto_{tx_id}",
                                             icon=":material/undo:", disabled=VIEW is not None,
                                             help="Apaga a sua correção deste lançamento: vale de novo o que as regras "
                                                  "dizem. Pede confirmação."):
@@ -2419,6 +2855,14 @@ elif page == "Visão geral":
             st.html('<hr class="pf-sep">')
             today_row(visual.row_html(visual.mark("payments", "icon"), "Dinheiro em mãos",
                                       cash_sources(cash), brl(cash["total"])), "Gastos", "vg_go_cash")
+        if CHECKS_ON:
+            with session() as conn:
+                chq = cheques.summary(conn)
+            if chq["n_held"]:
+                st.html('<hr class="pf-sep">')
+                today_row(visual.row_html(visual.mark("money_bag", "icon"), "Guardado em cheque",
+                                          _plural(chq["n_held"], "cheque sem uso", "cheques sem uso"), brl(chq["held"])),
+                          "Cheques", "vg_go_chq")
         for i, c in enumerate(cards):
             st.html('<hr class="pf-sep">')
             used_pct = (f"{100 * c['used'] / c['limit']:.0f}% do limite usado" if c["limit"] and c["used"] is not None
@@ -2446,6 +2890,18 @@ elif page == "Visão geral":
         pend.append(("local_atm", "Gasto em dinheiro sem dinheiro para cobrir" if CASH["short"] else
                      f"Falta dar saída a {brl(CASH['total'])} em dinheiro", cash_sources(CASH) or "Confira em Gastos.",
                      goto_cash, ()))
+    if CHECKS_ON:
+        with session() as conn:
+            chq = cheques.summary(conn)
+        if chq["n_bounced"]:
+            pend.append(("undo", f"{_plural(chq['n_bounced'], 'cheque devolvido', 'cheques devolvidos')} em aberto",
+                         f"{brl(chq['bounced'])} a cobrar de quem passou ou emitiu.", goto_checks, ()))
+        if chq["to_link"]:
+            pend.append(("link", f"{_plural(len(chq['to_link']), 'depósito de cheque', 'depósitos de cheque')} a ligar ao extrato",
+                         "Enquanto não liga, o crédito do banco pode contar como entrada de novo.", goto_checks, ()))
+        if chq["due"]:
+            pend.append(("event_busy", f"{_plural(len(chq['due']), 'cheque guardado com prazo perto ou vencido', 'cheques guardados com prazo perto ou vencido')}",
+                         "Deposite ou passe antes do prazo de apresentação.", goto_checks, ()))
     if pix_q:
         pend.append(("help", f"{_plural(len(pix_q), 'Pix pode', 'Pix podem')} ser pagamento de quem deve a você",
                      "Confirme ou ignore em Empréstimos e vendas.", goto, ("Empréstimos e vendas",)))
@@ -3055,7 +3511,7 @@ elif page == "Entradas":
         st.caption("Para uma entrada que se repete (ex.: alguém pagando um produto seu em parcelas). Cria a venda em "
                    "**Empréstimos e vendas**, dá baixa nos Pix já recebidos desse nome com o mesmo valor e deixa as "
                    "parcelas restantes como a receber, com data.")
-        pickable = show[(show["category"] != "Venda recebida") & (show["account_id"] != CASH_ACCOUNT)].sort_values("date", ascending=False).head(300)
+        pickable = show[(show["category"] != "Venda recebida") & ~show["account_id"].isin(OWN_ACCOUNTS)].sort_values("date", ascending=False).head(300)
         if pickable.empty:
             st.info("Nenhuma entrada disponível no filtro atual.")
         else:
@@ -3091,10 +3547,14 @@ elif page == "Entradas":
                                                f"termina em {end:%m/%Y}. Veja em Empréstimos e vendas.")
                 st.rerun()
 
+# ------------------------------------------------------------------ Cheques
+elif page == "Cheques":
+    checks_page()
+
 # ------------------------------------------------------------------ Pessoas
 elif page == "Pessoas":
     st.title("Pessoas")
-    visual.scope("Uma ficha só para cada pessoa, usada em entradas e gastos em dinheiro, vendas e empréstimos.")
+    visual.scope("Uma ficha só para cada pessoa, usada em entradas e gastos em dinheiro, cheques, vendas e empréstimos.")
     if msg := st.session_state.pop("ps_msg", None):
         (st.success if msg[1] else st.error)(msg[0])
     with st.container(border=True, key="ps_new"):
@@ -3124,6 +3584,8 @@ elif page == "Pessoas":
                 sub_ = " · ".join(x for x in (
                     f"recebi {brl(u['received'])} em dinheiro" if u["received"] else "",
                     f"paguei {brl(u['paid'])} em dinheiro" if u["paid"] else "",
+                    f"recebi {brl(u['check_in'])} em cheque" if u["check_in"] else "",
+                    f"paguei {brl(u['check_out'])} com cheque" if u["check_out"] else "",
                     _plural(u["loans"], "empréstimo ou venda", "empréstimos e vendas") if u["loans"] else "") if x)
                 a_, b_ = st.columns([12, 1], vertical_alignment="center")
                 a_.html(visual.row_html(visual.mark("person", "icon"), p["name"], sub_ or "ainda sem movimento"))
@@ -4622,6 +5084,7 @@ elif page == "Configurações":
         hours = backup.interval_h(conn)
         due = backup.next_due(conn)
 
+    checks_setting()
     categories_panel()
 
     st.subheader("Aparência")

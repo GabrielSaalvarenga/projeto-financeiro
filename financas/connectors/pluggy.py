@@ -18,7 +18,7 @@ from datetime import date, timedelta
 
 import requests
 
-from .. import categorize, config, dinheiro
+from .. import categorize, cheques, config, dinheiro
 from ..db import log_sync
 
 BASE = "https://api.pluggy.ai"
@@ -207,6 +207,7 @@ def drop_replaced_pending(conn, account_id: str, since: str, seen: set[str] | No
             # se o pendente já estava no app quando uma categoria foi desativada, o confirmado é o mesmo lançamento
             conn.execute("INSERT OR IGNORE INTO category_keep(category, tx_id) SELECT category, ? FROM category_keep "
                          "WHERE tx_id=?", (twin["id"], p["id"]))
+        cheques.replace_bank_tx(conn, p["id"], twin["id"] if twin is not None else None)
         conn.execute("DELETE FROM transactions WHERE id=?", (p["id"],))
         removed += 1
     return removed

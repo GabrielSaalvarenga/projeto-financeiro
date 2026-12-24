@@ -3,6 +3,16 @@
 Versões no formato **grande.melhoria.correção** (ex.: 1.2.3): correção de erro sobe o último número,
 funcionalidade nova sobe o do meio, mudança grande sobe o primeiro.
 
+## 0.16.0 — controle de cheques (opcional)
+- **Configurações → Cheques:** ligue ou desligue o controle. Vem **desligado**; desligar só esconde a tela e os avisos, sem apagar nada nem mudar os totais.
+- **Tela nova "Cheques":** quanto você tem guardado em cheque, de quem recebeu, para quem passou e o caminho completo de cada um.
+- **Registrar cheque:** valor, de quem recebeu, quem emitiu, banco, número, emissão, "bom para", se **pode ser repassado** e se já está **assinado no verso**. Conta como entrada no dia em que você recebe.
+- **Pagar com cheque:** use um ou mais cheques e complete em dinheiro; vira **um gasto só**. Se os cheques passarem do valor, o troco entra no dinheiro em mãos.
+- **Depositar:** quando o crédito aparece no extrato, o app oferece ligar os dois, para o valor não contar duas vezes. Vale também para vários cheques num crédito só.
+- **Cheque devolvido:** a entrada é desfeita, o gasto pago com ele diminui e o app mostra de quem cobrar. Dá para guardar de novo ou encerrar.
+- **Prazos:** 30 dias da emissão para apresentar (60 se for de outra praça) e mais 6 meses até prescrever. O aviso aparece em Pendências, na Visão geral.
+- O último passo de cada cheque pode ser desfeito.
+
 ## 0.15.0 — dinheiro físico: para onde foi cada saque, e o que entrou em mãos
 - **Saque reconhecido sozinho** pelo tipo de operação que o banco informa ou pelo texto do extrato. Se o banco usar outro nome, abra o lançamento e clique em **Isto foi um saque em dinheiro** (ou crie a regra "sempre que aparecer este nome" com a categoria **Saque**).
 - **Gastos → Dinheiro físico:** um total só a dar saída, com a descrição de quanto veio de saques e quanto de dinheiro recebido. Diga para onde foi, em quantas partes precisar e em dias diferentes; o total só zera quando a soma dá o valor exato. O app usa primeiro o dinheiro de saque, e o detalhe do gasto mostra de onde ele saiu.

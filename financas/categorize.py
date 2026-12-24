@@ -23,6 +23,9 @@ WITHDRAWAL = "Saque"               # dinheiro tirado da conta: não é gasto; o 
 UNASSIGNED = "Saque sem destino"   # só aparece nas telas: o que falta explicar de um saque (nunca é gravada)
 OLD_WITHDRAWAL = "Saque antigo"    # só nas telas: saque anterior à data de início do controle, conta como gasto comum
 CASH_ACCOUNT = "dinheiro"          # conta dos lançamentos em dinheiro físico
+CHECK_ACCOUNT = "cheques"          # conta dos cheques recebidos e repassados (cheques.py)
+OWN_ACCOUNTS = (CASH_ACCOUNT, CHECK_ACCOUNT)  # lançamentos feitos pelo dono, não pelo banco
+BOUNCED_CHECK = "Cheque devolvido"  # só o app usa: a entrada de um cheque que voltou, fora das contas
 # sempre à mão, mesmo numa instalação nova em que nenhum lançamento caiu nelas ainda
 PERSON_PAYMENT = "Pagamento a pessoa"  # paguei alguém por algo genérico: é gasto (não confundir com Transferência interna)
 BASE_CATEGORIES = {PERSON_PAYMENT, "Moradia", "Lazer", "Educação", "Viagem", "Presentes e doações"}
@@ -55,6 +58,7 @@ def all_categories(conn=None) -> list[str]:
     cats = {c for _, c in rules["_compiled"]} | set(rules.get("pluggy", {}).values()) | set(rules.get("nao_gasto", []))
     cats |= set((rules.get("por_banco") or {}).values())
     cats |= {"Pix enviado", "Pix recebido", "Outros"} | BASE_CATEGORIES | INCOME_CATEGORIES
+    cats.discard(BOUNCED_CHECK)  # só aparece quando existe algum
     if conn is not None:
         cats |= {r[0] for r in conn.execute("SELECT DISTINCT category FROM transactions WHERE category IS NOT NULL")}
         cats |= {r[0] for r in conn.execute("SELECT category FROM user_rules")}
@@ -129,7 +133,7 @@ def recategorize(conn, only_missing: bool = False) -> int:
     for r in rows:
         cat = r["manual_category"] or r["force_category"] or categorize(r["description"], r["counterparty"], r["source_category"],
                                                  r["amount"], custom, r["counterparty_ispb"], r["operation"])
-        if cat == WITHDRAWAL and r["account_id"] == CASH_ACCOUNT:  # gasto em dinheiro nunca é, ele mesmo, um saque
+        if cat == WITHDRAWAL and r["account_id"] in OWN_ACCOUNTS:  # gasto em dinheiro nunca é, ele mesmo, um saque
             cat = "Outros"
         if cat in keep and not r["manual_category"] and r["id"] not in keep[cat]:
             cat = no_rule(f"{r['description'] or ''} {r['counterparty'] or ''}", r["amount"])

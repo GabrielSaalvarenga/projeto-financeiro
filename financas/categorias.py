@@ -51,7 +51,7 @@ def options(conn, amount: float, current: str | None = None) -> list[str]:
     numa entrada, as de saída (reembolso). A categoria atual fica sempre, mesmo desativada."""
     way = IN if amount > 0 else OUT
     out = available(conn, way) + available(conn, NEUTRAL) + (available(conn, OUT) if way == IN else [])
-    out = [c for c in out if c not in _WRONG_WAY[way]]
+    out = [c for c in out if c not in _WRONG_WAY[way] and c != cz.BOUNCED_CHECK]
     return out if current is None or current in out else [current] + out
 
 
@@ -68,7 +68,7 @@ def create(conn, name: str, direction: str) -> str:
         raise Invalid("Nome muito longo: use até 50 letras.")
     if direction not in (OUT, IN):
         raise Invalid("Escolha se a categoria é de saída ou de entrada.")
-    if cz.normalize(name) in {cz.normalize(x) for x in (cz.UNASSIGNED, cz.OLD_WITHDRAWAL)}:
+    if cz.normalize(name) in {cz.normalize(x) for x in (cz.UNASSIGNED, cz.OLD_WITHDRAWAL, cz.BOUNCED_CHECK)}:
         raise Invalid(f"“{name}” é um nome reservado do app.")
     old = find(conn, name)
     if old:
