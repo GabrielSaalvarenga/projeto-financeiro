@@ -881,6 +881,20 @@ def cash_panel() -> None:
         cash_since_form(everything, start)
 
 
+def _cash_quiet_toggle() -> None:
+    st.session_state["din_quiet"] = not st.session_state.get("din_quiet")
+
+
+def cash_quiet() -> None:
+    """Sem dinheiro esperando saída, o quadro sai do topo de Gastos e vira uma linha fechada no fim da tela."""
+    opened = bool(st.session_state.get("din_quiet"))
+    st.button("Dinheiro físico: fechar" if opened else "Dinheiro físico: extrato, entradas e data de início",
+              key="din_quiet_go", icon=f":material/{'expand_less' if opened else 'expand_more'}:",
+              on_click=_cash_quiet_toggle, use_container_width=True)
+    if opened:
+        cash_panel()
+
+
 def cash_statement() -> None:
     """Onde ficam os lançamentos em dinheiro: os últimos lançados e o extrato por dia, com o saldo em mãos."""
     with session() as conn:
@@ -891,7 +905,7 @@ def cash_statement() -> None:
     st.html('<hr class="pf-sep">')
     st.html('<p class="pf-eyebrow">Últimos lançamentos em dinheiro</p>')
     visual.scope("Na ordem em que você lançou. A seta abre o detalhe, onde dá para apagar. As saídas também estão em "
-                 "Lançamentos, mais abaixo, no dia do gasto.")
+                 "Lançamentos, nesta tela, no dia do gasto.")
     for i, r in enumerate(last):
         a_, b_ = st.columns([12, 1], vertical_alignment="center")
         a_.html(visual.row_html(visual.mark(r["category"], "category", small=True), r["category"],
@@ -3030,10 +3044,17 @@ elif page == "Visão geral":
 elif page == "Gastos":
     st.title("Gastos")
     today = date.today()
-    cash_panel()
+    cash_pending = bool(CASH["total"] or CASH["short"])
+    if cash_pending:  # só ocupa o topo enquanto há o que resolver
+        st.session_state.pop("din_quiet", None)
+        cash_panel()
+    else:
+        show_cash_message()
     sp = analytics.spending(df)
     if sp.empty:
         st.info("Sem transações ainda. Vá em **Sincronizar**.")
+        if not cash_pending:
+            cash_quiet()
         st.stop()
     months = sorted(sp["month"].unique())
 
@@ -3259,6 +3280,9 @@ elif page == "Gastos":
                         delete_rule(conn, rm)
                     st.session_state["fix_msg"] = f"Regra **{rm}** apagada; lançamentos voltaram às regras padrão."
                     st.rerun()
+
+    if not cash_pending:
+        cash_quiet()
 
 # ------------------------------------------------------------------ Produtos
 elif page == "Produtos":
