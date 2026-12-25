@@ -13,6 +13,7 @@ funcionalidade nova sobe o do meio, mudança grande sobe o primeiro.
 - **Prazos:** 30 dias da emissão para apresentar (60 se for de outra praça) e mais 6 meses até prescrever. O aviso aparece em Pendências, na Visão geral.
 - O último passo de cada cheque pode ser desfeito.
 - **Gastos mais limpa:** sem dinheiro esperando saída, a tela abre direto nos totais, e **Dinheiro físico** vira uma linha fechada no fim. Quando entra um saque ou dinheiro recebido, o quadro volta ao topo.
+- Corrigido: com o tema fixo em Claro e o computador no Escuro (ou o contrário), o app abria com textos e números quase invisíveis até trocar de tela.
 
 ## 0.15.0 — dinheiro físico: para onde foi cada saque, e o que entrou em mãos
 - **Saque reconhecido sozinho** pelo tipo de operação que o banco informa ou pelo texto do extrato. Se o banco usar outro nome, abra o lançamento e clique em **Isto foi um saque em dinheiro** (ou crie a regra "sempre que aparecer este nome" com a categoria **Saque**).
