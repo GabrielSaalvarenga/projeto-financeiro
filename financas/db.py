@@ -117,6 +117,48 @@ CREATE TABLE IF NOT EXISTS people (          -- ficha única de pessoas: entrada
     match_name  TEXT                         -- trecho do nome no Pix (opcional)
 );
 
+CREATE TABLE IF NOT EXISTS cheques (          -- cheques recebidos (cheques.py); opcional, ver settings.cheques_on
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    tx_id       TEXT NOT NULL UNIQUE,        -- a entrada, em transactions
+    amount      REAL NOT NULL,
+    received    TEXT NOT NULL,
+    person_id   INTEGER NOT NULL,            -- quem me deu
+    issuer_id   INTEGER,                     -- quem emitiu (NULL = a mesma pessoa)
+    bank        TEXT,
+    number      TEXT,                        -- número do cheque; nunca o da conta
+    issued      TEXT NOT NULL,               -- data de emissão escrita no cheque: dela contam os prazos
+    good_for    TEXT,                        -- "bom para" combinado
+    same_place  INTEGER,                     -- 1 = mesma praça do banco (30 dias) | 0 = outra (60) | NULL = não sei
+    can_pass    INTEGER NOT NULL DEFAULT 1,  -- 0 = "não à ordem" ou só para quem está no cheque
+    endorsed    INTEGER NOT NULL DEFAULT 0,  -- já veio assinado no verso
+    note        TEXT,
+    status      TEXT NOT NULL,               -- guardado | repassado | depositado | devolvido | encerrado
+    payment_id  TEXT,                        -- repassado: o gasto, em transactions
+    deposited   TEXT,
+    cleared     INTEGER NOT NULL DEFAULT 0,  -- 1 = depositado em conta que não está no app
+    bank_tx_id  TEXT,                        -- crédito do depósito no extrato do banco
+    returned    TEXT,
+    reason      TEXT,
+    return_tx_id TEXT,                       -- débito da devolução no extrato do banco
+    income_category TEXT                     -- categoria da entrada antes da devolução
+);
+
+CREATE TABLE IF NOT EXISTS cheque_payments (  -- gasto pago com cheque
+    tx_id TEXT PRIMARY KEY,
+    cash  REAL NOT NULL                      -- parte em dinheiro: negativo = completei; positivo = troco que recebi
+);
+
+CREATE TABLE IF NOT EXISTS cheque_events (    -- por quem o cheque passou
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    cheque_id INTEGER NOT NULL,
+    date      TEXT NOT NULL,
+    kind      TEXT NOT NULL,                 -- recebido | repassado | depositado | devolvido | voltou | encerrado
+    person_id INTEGER,
+    tx_id     TEXT,
+    note      TEXT,
+    before    TEXT                           -- JSON: estado do cheque antes deste passo, para desfazer
+);
+
 CREATE TABLE IF NOT EXISTS bank_loans (      -- empréstimos que EU devo (banco/financeira)
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     bank        TEXT NOT NULL,

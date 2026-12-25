@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from difflib import SequenceMatcher
 
-from .categorize import normalize
+from .categorize import BOUNCED_CHECK, CHECK_ACCOUNT, normalize
 
 _LINK_WORDS = {"de", "da", "do", "das", "dos", "e"}
 
@@ -103,12 +103,17 @@ def rename(conn, person_id: int, new: str) -> str:
 
 
 def usage(conn, person_id: int) -> dict:
-    """Onde a pessoa aparece: dinheiro recebido dela, pago a ela, e quantos empréstimos e vendas."""
+    """Onde a pessoa aparece: dinheiro e cheques recebidos dela e pagos a ela, e quantos empréstimos e vendas."""
     r = conn.execute("SELECT COALESCE(SUM(MAX(amount, 0)), 0) AS got, COALESCE(SUM(MAX(-amount, 0)), 0) AS paid, "
-                     "COUNT(*) AS n FROM transactions WHERE person_id=?", (person_id,)).fetchone()
+                     "COUNT(*) AS n FROM transactions WHERE person_id=? AND account_id<>?", (person_id, CHECK_ACCOUNT)).fetchone()
+    q = conn.execute("SELECT COALESCE(SUM(MAX(amount, 0)), 0) AS got, COALESCE(SUM(MAX(-amount, 0)), 0) AS paid, "
+                     "COUNT(*) AS n FROM transactions WHERE person_id=? AND account_id=? AND category<>?",
+                     (person_id, CHECK_ACCOUNT, BOUNCED_CHECK)).fetchone()
+    cheques = conn.execute("SELECT COUNT(*) FROM cheques WHERE person_id=? OR issuer_id=?", (person_id, person_id)).fetchone()[0]
     loans = conn.execute("SELECT COUNT(*) FROM loans WHERE person=(SELECT name FROM people WHERE id=?)",
                          (person_id,)).fetchone()[0]
-    return {"received": float(r["got"]), "paid": float(r["paid"]), "entries": r["n"], "loans": loans}
+    return {"received": float(r["got"]), "paid": float(r["paid"]), "entries": r["n"] + q["n"] + cheques, "loans": loans,
+            "check_in": float(q["got"]), "check_out": float(q["paid"]), "checks": cheques}
 
 
 def delete(conn, person_id: int) -> None:

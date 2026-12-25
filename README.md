@@ -39,6 +39,7 @@ Estou disponibilizando porque pode ser útil para mais gente. Algumas coisas par
 | **Começar** | Visão geral e passo a passo para conectar bancos e Binance |
 | **Visão geral** | Investimentos, saldo, gasto do mês, o que tem a receber, entradas x saídas e patrimônio |
 | **Gastos** | Para onde vai o dinheiro, por categoria, com ranking e gastos recorrentes; destino de cada saque em dinheiro |
+| **Cheques** (opcional) | Cheques recebidos, repassados, depositados e devolvidos; ligue em Configurações → Cheques |
 | **Pessoas** | Ficha única de pessoas, usada em entradas e gastos em dinheiro, vendas e empréstimos |
 | **Cartão** | Faturas, parcelas futuras e quanto falta pagar |
 | **Previsão** | Estimativa dos próximos meses (salário, recorrentes, parcelas, contas) |

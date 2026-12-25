@@ -57,6 +57,11 @@ def config_text(theme: str) -> str:
 
 
 def mode() -> str:
+    """Tema em uso. Com Claro ou Escuro fixo, vale o configurado: na primeira carga da página o navegador ainda informa
+    o tema do computador, e as cores sairiam trocadas (texto claro em fundo claro) até a pessoa mudar de tela."""
+    fixed = st.get_option("theme.base")
+    if fixed in ("light", "dark"):
+        return fixed
     try:
         return "dark" if st.context.theme.type == "dark" else "light"
     except Exception:  # noqa: BLE001 — versão antiga do Streamlit ou sem contexto: claro
